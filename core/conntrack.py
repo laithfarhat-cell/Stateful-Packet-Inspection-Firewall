@@ -28,6 +28,8 @@ class DirectionMetadata:
     state: str = "CLOSED"
     expected_seq: Optional[int] = None
     window: int = 0
+    # Window scale factor negotiated in this direction's SYN (RFC 7323), shift count.
+    wscale: int = 0
     packets: int = 0
     bytes: int = 0
     last_seen: float = field(default_factory=time.monotonic)

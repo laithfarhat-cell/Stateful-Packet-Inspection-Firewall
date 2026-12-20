@@ -51,6 +51,7 @@ class PacketInterceptor:
                 out["direction"] = self._classify_direction(out.get("src_ip"), out.get("dst_ip"))
             out.setdefault("interface", "")
             out.setdefault("flags", 0); out.setdefault("seq", 0); out.setdefault("ack", 0); out.setdefault("window", 65535)
+            out.setdefault("wscale", None)
             return out
         from scapy.layers.inet import IP, TCP, UDP, ICMP
         from scapy.layers.inet6 import IPv6, ICMPv6EchoRequest, ICMPv6EchoReply
@@ -60,7 +61,12 @@ class PacketInterceptor:
         p = {"src_ip": ip.src, "dst_ip": ip.dst, "payload_len": len(bytes(packet.payload)),
              "direction": self._classify_direction(ip.src, ip.dst), "interface": ""}
         if TCP in packet:
-            t = packet[TCP]; p.update(protocol="TCP", src_port=t.sport, dst_port=t.dport, flags=int(t.flags), seq=t.seq, ack=t.ack, window=t.window, payload_len=len(bytes(t.payload)))
+            t = packet[TCP]
+            wscale = None
+            for opt in (t.options or []):
+                if isinstance(opt, tuple) and len(opt) >= 2 and opt[0] == "WindowScale":
+                    wscale = int(opt[1])
+            p.update(protocol="TCP", src_port=t.sport, dst_port=t.dport, flags=int(t.flags), seq=t.seq, ack=t.ack, window=t.window, payload_len=len(bytes(t.payload)), wscale=wscale)
         elif UDP in packet:
             u=packet[UDP]; p.update(protocol="UDP", src_port=u.sport, dst_port=u.dport, payload_len=len(bytes(u.payload)))
         elif ICMP in packet:
@@ -95,7 +101,7 @@ class PacketInterceptor:
         flow = self.table.lookup(p["src_ip"], p["dst_ip"], sport, dport, proto)
         forward = flow is None or flow.direction((str(p["src_ip"]), sport)) is True
         if proto == "TCP":
-            result = inspect_tcp(flow, forward, int(p["flags"]), int(p["seq"]), int(p["ack"]), int(p["window"]), int(p["payload_len"]), now)
+            result = inspect_tcp(flow, forward, int(p["flags"]), int(p["seq"]), int(p["ack"]), int(p["window"]), int(p["payload_len"]), now, wscale=p.get("wscale"))
         elif proto in ("UDP", "ICMP", "ICMPV6"):
             result = correlate_datagram(flow, proto, forward, icmp_type=p.get("icmp_type"), identifier=p.get("icmp_id"), icmp_seq=p.get("icmp_seq"))
         else:
@@ -113,6 +119,7 @@ class PacketInterceptor:
                                          icmp_id=p.get("icmp_id"), icmp_seq=p.get("icmp_seq"))
                 if proto == "TCP" and int(p["flags"]) & SYN:
                     d=flow.directions[True]; d.expected_seq=(int(p["seq"])+1)&0xffffffff; d.window=int(p["window"])
+                    if p.get("wscale") is not None: d.wscale=max(0, min(int(p["wscale"]), 14))
                     d.state="SYN_SENT"; flow.state="SYN_SENT"; d.packets += 1; d.last_seen=now
                 elif proto in ("UDP", "ICMP", "ICMPV6"):
                     d=flow.directions[forward]; d.packets += 1; d.bytes += int(p.get("payload_len",0)); d.last_seen=now
