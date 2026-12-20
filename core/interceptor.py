@@ -11,6 +11,7 @@ class PacketInterceptor:
     def __init__(self, rules, table=None, event_path="firewall_events.json", clock=time.monotonic):
         self.rules = rules; self.table = table or ConntrackTable(clock=clock); self.clock = clock
         self.event_path = Path(event_path); self.events = []
+        self.replay_stats = {"packets": 0, "inspected": 0, "non_ip": 0}
 
     @staticmethod
     def normalize(packet) -> Dict[str, Any]:
@@ -99,11 +100,64 @@ class PacketInterceptor:
     def replay(self, packets):
         return [self.inspect(p) for p in packets]
 
+    @staticmethod
+    def _replay_ip_packet(packet):
+        """Return a packet that carries IPv4/IPv6, or None when it is non-IP (skip).
+
+        Handles dissected frames (Ethernet, Linux SLL/SLL2, raw-IP link types) plus a
+        Raw fallback for link types scapy cannot map: raw bytes whose version nibble
+        is 4/6 are decoded as IP; frames whose EtherType claims IP are passed through
+        so normalize() can report MALFORMED; everything else (ARP, ...) is non-IP.
+        """
+        from scapy.layers.inet import IP
+        from scapy.layers.inet6 import IPv6
+        from scapy.packet import Raw
+        if IP in packet or IPv6 in packet:
+            return packet
+        if Raw in packet:
+            data = bytes(packet)
+            if data and data[0] >> 4 in (4, 6):
+                try:
+                    return IP(data) if data[0] >> 4 == 4 else IPv6(data)
+                except Exception:
+                    return packet  # undecodable IP -> normalize() reports MALFORMED
+            return None
+        # Dissected L2 frame: an EtherType that claims IP but carries none is malformed,
+        # anything else (ARP, RARP, ...) is simply not an IP packet.
+        from scapy.layers.l2 import Dot1Q, Ether
+        if Dot1Q in packet:
+            et = packet[Dot1Q].type
+        else:
+            # Ether uses `type`; Linux SLL/SLL2 use `proto`.
+            et = getattr(packet, "type", None)
+            if et is None:
+                et = getattr(packet, "proto", None)
+        if et in (0x0800, 0x86DD, 0x8100, 0x88A8):
+            return packet
+        return None
+
     def replay_pcap(self, path):
+        # Register layer dissectors BEFORE opening the reader: importing only
+        # scapy.utils leaves link types 1/101/113/276 unknown, so every packet is
+        # yielded as Raw and dropped as MALFORMED (bug 1.1).
+        import scapy.layers.inet   # noqa: F401  IPv4/IPv6 + raw-IP link types 101/228/229
+        import scapy.layers.inet6  # noqa: F401  ICMPv6 etc.
+        import scapy.layers.l2     # noqa: F401  Ethernet (1), Linux SLL (113), SLL2 (276)
         from scapy.utils import PcapReader
-        results=[]
+        results = []
+        self.replay_stats = {"packets": 0, "inspected": 0, "non_ip": 0}
         with PcapReader(str(path)) as reader:
-            for packet in reader: results.append(self.inspect(packet))
+            for packet in reader:
+                self.replay_stats["packets"] += 1
+                ip_packet = self._replay_ip_packet(packet)
+                if ip_packet is None:
+                    # Non-IP (ARP etc.): counted separately, never labeled MALFORMED.
+                    self.replay_stats["non_ip"] += 1
+                    results.append({"verdict": "SKIP", "reason": "NON_IP", "state": "",
+                                    "connection_state": "", "packet": {}})
+                    continue
+                self.replay_stats["inspected"] += 1
+                results.append(self.inspect(ip_packet))
         return results
 
     def run_live(self, queue_num=0):
