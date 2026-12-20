@@ -22,7 +22,7 @@ class PacketInterceptor:
                  internal_networks=None, tcp_loose=None, event_log=None, audit=False,
                  metrics=None, fail_open=False):
         self.rules = rules; self.table = table or ConntrackTable(clock=clock); self.clock = clock
-        self.event_path = Path(event_path); self.events = []
+        self.event_path = Path(event_path) if event_path else None; self.events = []
         # Buffered/rotating/ECS/rate-limited writer (part 3, logging).
         self.event_log = event_log or EventLog(event_path, clock=clock)
         self.replay_stats = {"packets": 0, "inspected": 0, "non_ip": 0}

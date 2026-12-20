@@ -67,7 +67,8 @@ class EventLog:
                  rate: float = 200.0, burst: float = 400.0,
                  buffer_size: int = 64, flush_interval: float = 1.0,
                  clock: Callable[[], float] = time.monotonic):
-        self.path = Path(path)
+        # path=None means memory-only (no file) -- handy for tests and embedding.
+        self.path = Path(path) if path is not None else None
         self.max_bytes = int(max_bytes)
         self.backups = max(1, int(backups))
         self.rate = float(rate)
@@ -133,6 +134,12 @@ class EventLog:
     def flush(self) -> None:
         with self._lock:
             if not self._buffer:
+                self._buffered_since = None
+                return
+            if self.path is None:
+                self.total_written += len(self._buffer)
+                self._buffer.clear()
+                self._buffered_bytes = 0
                 self._buffered_since = None
                 return
             if self._fh is None:
