@@ -94,8 +94,19 @@ def inspect_tcp(flow: Optional[Flow], forward: bool, flags: int, seq: int, ack: 
     peer = flow.directions[not forward]
     state = flow.state
     # Negotiate window scaling from SYN/SYN-ACK options (RFC 7323), per direction.
-    if flags & SYN and wscale is not None:
-        d.wscale = max(0, min(int(wscale), 14))
+    # The shift count is clamped to 0..14 and may only be learned from a SYN
+    # (SYN or SYN-ACK). RFC 7323 2.2: scaling is negotiated -- it is applied
+    # only when BOTH sides sent the option; otherwise both shift counts are 0.
+    if flags & SYN:
+        d.wscale_offered = wscale is not None
+        if wscale is not None:
+            d.wscale = max(0, min(int(wscale), 14))
+        if (flow.directions[True].wscale_offered is not None
+                and flow.directions[False].wscale_offered is not None
+                and not (flow.directions[True].wscale_offered
+                         and flow.directions[False].wscale_offered)):
+            flow.directions[True].wscale = 0
+            flow.directions[False].wscale = 0
     # RST is only acceptable when its sequence is within the receiver's advertised range.
     if flags & RST:
         expected = d.expected_seq

@@ -19,6 +19,11 @@ from .tcp_fsm import ACK, RST, SYN, correlate_datagram, inspect_tcp
 # packet-too-big (PMTUD).
 ICMP_ERROR_TYPES = {"ICMP": (3, 4, 11, 12), "ICMPV6": (1, 2, 3, 4)}
 
+# RFC 7323 window-scale option names: Scapy dissects wire bytes as "WScale"
+# (its kind-3 name), while in-memory packets are often built as "WindowScale".
+# Accept both so PCAP replay and NFQUEUE live traffic negotiate scaling.
+WINDOW_SCALE_OPTION_NAMES = frozenset({"WScale", "WindowScale"})
+
 class PacketInterceptor:
     def __init__(self, rules, table=None, event_path="firewall_events.json", clock=time.monotonic,
                  internal_networks=None, tcp_loose=None, event_log=None, audit=False,
@@ -179,7 +184,7 @@ class PacketInterceptor:
             t = packet[TCP]
             wscale = None
             for opt in (t.options or []):
-                if isinstance(opt, tuple) and len(opt) >= 2 and opt[0] == "WindowScale":
+                if isinstance(opt, tuple) and len(opt) >= 2 and opt[0] in WINDOW_SCALE_OPTION_NAMES:
                     wscale = int(opt[1])
             p.update(protocol="TCP", src_port=t.sport, dst_port=t.dport, flags=int(t.flags), seq=t.seq, ack=t.ack, window=t.window, payload_len=len(bytes(t.payload)), wscale=wscale)
         elif UDP in packet:
@@ -329,6 +334,10 @@ class PacketInterceptor:
                     action = "DROP"; reason = "TABLE_FULL"
                 elif proto == "TCP" and int(p["flags"]) & SYN:
                     d=flow.directions[True]; d.expected_seq=(int(p["seq"])+1)&0xffffffff; d.window=int(p["window"])
+                    # First SYN bookkeeping happens here (the flow did not exist
+                    # during inspect_tcp), so record the offer for RFC 7323 2.2
+                    # negotiation too; the SYN-ACK's inspect_tcp pass reconciles.
+                    d.wscale_offered = p.get("wscale") is not None
                     if p.get("wscale") is not None: d.wscale=max(0, min(int(p["wscale"]), 14))
                     # Responder received the SYN (passive-open side), like nf_conntrack.
                     flow.directions[False].state="SYN_RECEIVED"
