@@ -30,6 +30,9 @@ class DirectionMetadata:
     window: int = 0
     # Window scale factor negotiated in this direction's SYN (RFC 7323), shift count.
     wscale: int = 0
+    # Whether this side's SYN/SYN-ACK carried the window-scale option at all
+    # (None until a SYN is seen from this side) -- RFC 7323 2.2 negotiation.
+    wscale_offered: Optional[bool] = None
     packets: int = 0
     bytes: int = 0
     last_seen: float = field(default_factory=time.monotonic)

@@ -19,18 +19,28 @@ def fw(tmp_path):
     return PacketInterceptor(ALLOW, event_path=tmp_path / "events.json")
 
 
+def wire(pkt):
+    """Re-dissect the packet from its serialized bytes.
+
+    This is the same parse path PCAP replay and NFQUEUE live mode take: TCP
+    options come back with Scapy's wire names (e.g. "WScale", not the
+    "WindowScale" name used when building in memory).
+    """
+    return pkt.__class__(bytes(pkt))
+
+
 def scapy_inspect(fw_, pkt):
-    return fw_.inspect(pkt)
+    return fw_.inspect(wire(pkt))
 
 
 def test_wscale_parsed_from_syn(tmp_path):
     """The WindowScale TCP option from SYN/SYN-ACK is stored per direction."""
     f = fw(tmp_path)
     syn = Ether() / IP(src=CLIENT, dst=SERVER) / TCP(sport=CP, dport=SP, flags="S", seq=100,
-                                                     options=[("WindowScale", 7)])
+                                                     options=[("WScale", 7)])
     assert scapy_inspect(f, syn)["verdict"] == "ACCEPT"
     synack = Ether() / IP(src=SERVER, dst=CLIENT) / TCP(sport=SP, dport=CP, flags="SA", seq=900, ack=101,
-                                                        options=[("WindowScale", 8)])
+                                                        options=[("WScale", 8)])
     assert scapy_inspect(f, synack)["verdict"] == "ACCEPT"
     flow = f.table.snapshot()[0]
     assert flow.directions[True].wscale == 7, "initiator wscale not recorded"
@@ -46,9 +56,10 @@ def test_window_bound_uses_shifted_window(tmp_path):
     f = fw(tmp_path)
     scapy_inspect(f, Ether() / IP(src=CLIENT, dst=SERVER) /
                   TCP(sport=CP, dport=SP, flags="S", seq=100, window=1000,
-                      options=[("WindowScale", 7)]))
+                      options=[("WScale", 7)]))
     scapy_inspect(f, Ether() / IP(src=SERVER, dst=CLIENT) /
-                  TCP(sport=SP, dport=CP, flags="SA", seq=900, ack=101, window=65535))
+                  TCP(sport=SP, dport=CP, flags="SA", seq=900, ack=101, window=65535,
+                      options=[("WScale", 7)]))
     scapy_inspect(f, Ether() / IP(src=CLIENT, dst=SERVER) /
                   TCP(sport=CP, dport=SP, flags="A", seq=101, ack=901))
     ahead = Ether() / IP(src=SERVER, dst=CLIENT) / TCP(sport=SP, dport=CP, flags="A",
@@ -84,9 +95,9 @@ def build_download_capture(path):
     server_win, server_wscale = 65535, 8     # effective 16,711,680
     pkts = [
         Ether() / IP(src=CLIENT, dst=SERVER) / TCP(sport=CP, dport=SP, flags="S", seq=100,
-                                                   window=client_win, options=[("WindowScale", client_wscale)]),
+                                                   window=client_win, options=[("WScale", client_wscale)]),
         Ether() / IP(src=SERVER, dst=CLIENT) / TCP(sport=SP, dport=CP, flags="SA", seq=900, ack=101,
-                                                   window=server_win, options=[("WindowScale", server_wscale)]),
+                                                   window=server_win, options=[("WScale", server_wscale)]),
         Ether() / IP(src=CLIENT, dst=SERVER) / TCP(sport=CP, dport=SP, flags="A", seq=101, ack=901,
                                                    window=client_win),
     ]
@@ -134,3 +145,99 @@ def test_large_download_with_delayed_acks_accepted(tmp_path):
     dropped = [(i, r["reason"]) for i, r in enumerate(results) if r["verdict"] != "ACCEPT"]
     assert not dropped, f"unexpected drops in download capture: {dropped[:10]} (of {count} pkts)"
     assert f.events == []
+
+
+def test_wscale_negotiated_on_wire_100kb_accepted_300kb_dropped(tmp_path):
+    """Regression: wscale must survive serialization (Scapy names it "WScale").
+
+    wscale=7 on both sides, server advertises window=1024 -> effective
+    1024 << 7 = 131072. A client segment at +100 KB is inside that window and
+    must be accepted; +300 KB is outside and must be dropped SEQ_OUT_OF_WINDOW.
+    On the buggy code the wire option was never recognized, the window stayed
+    1024, and the legitimate +100 KB segment was dropped.
+    """
+    f = fw(tmp_path)
+    scapy_inspect(f, Ether() / IP(src=CLIENT, dst=SERVER) /
+                  TCP(sport=CP, dport=SP, flags="S", seq=100, window=65535,
+                      options=[("WScale", 7)]))
+    scapy_inspect(f, Ether() / IP(src=SERVER, dst=CLIENT) /
+                  TCP(sport=SP, dport=CP, flags="SA", seq=900, ack=101, window=1024,
+                      options=[("WScale", 7)]))
+    scapy_inspect(f, Ether() / IP(src=CLIENT, dst=SERVER) /
+                  TCP(sport=CP, dport=SP, flags="A", seq=101, ack=901, window=65535))
+    inside = Ether() / IP(src=CLIENT, dst=SERVER) / TCP(sport=CP, dport=SP, flags="PA",
+                                                        seq=101 + 100_000, ack=901,
+                                                        window=65535) / b"x"
+    result = scapy_inspect(f, inside)
+    assert result["verdict"] == "ACCEPT", (
+        f"+100KB inside 1024<<7 window must be accepted, got "
+        f"{result['verdict']} {result['reason']}")
+    outside = Ether() / IP(src=CLIENT, dst=SERVER) / TCP(sport=CP, dport=SP, flags="PA",
+                                                         seq=101 + 300_000, ack=901,
+                                                         window=65535) / b"x"
+    result = scapy_inspect(f, outside)
+    assert result["verdict"] == "DROP"
+    assert result["reason"] == "SEQ_OUT_OF_WINDOW"
+
+
+def test_wscale_pcap_roundtrip_same_verdicts(tmp_path):
+    """The scaled flow written with wrpcap and replayed yields the same verdicts."""
+    pcap = tmp_path / "wscale_roundtrip.pcap"
+    pkts = [
+        Ether() / IP(src=CLIENT, dst=SERVER) /
+        TCP(sport=CP, dport=SP, flags="S", seq=100, window=65535,
+            options=[("WScale", 7)]),
+        Ether() / IP(src=SERVER, dst=CLIENT) /
+        TCP(sport=SP, dport=CP, flags="SA", seq=900, ack=101, window=1024,
+            options=[("WScale", 7)]),
+        Ether() / IP(src=CLIENT, dst=SERVER) /
+        TCP(sport=CP, dport=SP, flags="A", seq=101, ack=901, window=65535),
+        Ether() / IP(src=CLIENT, dst=SERVER) /
+        TCP(sport=CP, dport=SP, flags="PA", seq=101 + 100_000, ack=901,
+            window=65535) / b"x",
+        Ether() / IP(src=CLIENT, dst=SERVER) /
+        TCP(sport=CP, dport=SP, flags="PA", seq=101 + 300_000, ack=901,
+            window=65535) / b"x",
+    ]
+    wrpcap(str(pcap), pkts)
+    f = fw(tmp_path)
+    results = f.replay_pcap(str(pcap))
+    verdicts = [(r["verdict"], r["reason"]) for r in results]
+    assert verdicts == [
+        ("ACCEPT", ""), ("ACCEPT", ""), ("ACCEPT", ""), ("ACCEPT", ""),
+        ("DROP", "SEQ_OUT_OF_WINDOW"),
+    ], f"unexpected verdicts from replay: {verdicts}"
+
+
+def test_one_sided_wscale_not_applied(tmp_path):
+    """RFC 7323 2.2: scaling is negotiated -- one side alone must not scale.
+
+    The client offers wscale=7 but the server's SYN-ACK does not, so the
+    client's window (1024) must stay unscaled and a +100 KB server segment
+    must be rejected instead of being accepted under 1024 << 7.
+    """
+    f = fw(tmp_path)
+    scapy_inspect(f, Ether() / IP(src=CLIENT, dst=SERVER) /
+                  TCP(sport=CP, dport=SP, flags="S", seq=100, window=1024,
+                      options=[("WScale", 7)]))
+    scapy_inspect(f, Ether() / IP(src=SERVER, dst=CLIENT) /
+                  TCP(sport=SP, dport=CP, flags="SA", seq=900, ack=101, window=65535))
+    scapy_inspect(f, Ether() / IP(src=CLIENT, dst=SERVER) /
+                  TCP(sport=CP, dport=SP, flags="A", seq=101, ack=901, window=1024))
+    ahead = Ether() / IP(src=SERVER, dst=CLIENT) / TCP(sport=SP, dport=CP, flags="PA",
+                                                       seq=901 + 100_000, ack=101,
+                                                       window=65535) / b"x"
+    result = scapy_inspect(f, ahead)
+    assert result["verdict"] == "DROP", "one-sided wscale must not scale the window"
+    assert result["reason"] == "SEQ_OUT_OF_WINDOW"
+
+
+def test_window_scale_option_name_compat_in_memory(tmp_path):
+    """In-memory packets built with the "WindowScale" name still parse (compat)."""
+    f = fw(tmp_path)
+    syn = Ether() / IP(src=CLIENT, dst=SERVER) / TCP(
+        sport=CP, dport=SP, flags="S", seq=100,
+        options=[("WindowScale", 7)])  # deliberately not serialized
+    assert f.inspect(syn)["verdict"] == "ACCEPT"
+    flow = f.table.snapshot()[0]
+    assert flow.directions[True].wscale == 7
