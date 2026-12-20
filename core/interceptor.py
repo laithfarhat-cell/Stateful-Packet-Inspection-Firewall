@@ -500,7 +500,7 @@ class PacketInterceptor:
                 results.append(self.inspect(ip_packet))
         return results
 
-    def run_live(self, queue_num=0, queue_directions=None):
+    def run_live(self, queue_num=0, queue_directions=None, drop_to=None):
         try:
             from netfilterqueue import NetfilterQueue
         except ImportError as exc:
@@ -519,6 +519,16 @@ class PacketInterceptor:
                 nfpacket.drop()
         self.table.start_reaper()
         try:
-            queue.bind(queue_num, callback); queue.run()
+            queue.bind(queue_num, callback)
+            # G1: privileged setup is complete (queue bound; iptables rules
+            # installed by setup_iptables.sh) -- the packet path only needs the
+            # already-open queue fd, so drop to the unprivileged account now.
+            import sys
+
+            from core.lifecycle import drop_privileges
+            status = drop_privileges(user=drop_to, enabled=drop_to is not None)
+            if status == "dropped":
+                print(f"dropped privileges to {drop_to!r}", file=sys.stderr)
+            queue.run()
         finally:
             queue.unbind(); self.table.stop_reaper()

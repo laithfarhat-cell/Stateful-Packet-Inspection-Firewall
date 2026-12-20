@@ -38,6 +38,10 @@ def main(argv=None):
     parser.add_argument("--queue-direction", action="append", metavar="N=DIRECTION", default=None,
                         help="Pin live-mode direction per queue, e.g. 0=INPUT 1=OUTPUT 2=FORWARD (repeatable)")
     parser.add_argument("--events", default="firewall_events.json")
+    parser.add_argument("--drop-privileges", nargs="?", const="nobody", default="nobody",
+                        metavar="USER",
+                        help="live mode: after binding NFQUEUE drop to USER "
+                             "(default: nobody; pass an empty string to keep root)")
     parser.add_argument("--tcp-loose", action="store_true",
                         help="Adopt mid-stream TCP flows (nf_conntrack_tcp_loose semantics)")
     parser.add_argument("--audit", action="store_true",
@@ -58,6 +62,8 @@ def main(argv=None):
     parser.add_argument("--dashboard", action="store_true", help="Show conntrack dashboard (also during live mode)")
     parser.add_argument("--once", action="store_true", help="Render dashboard once")
     args=parser.parse_args(argv)
+    from core.lifecycle import install_exit_handlers
+    install_exit_handlers()   # G1: SIGTERM/SIGINT -> SystemExit(0) so finally runs
     queue_directions = {}
     for item in args.queue_direction or []:
         q, _, direction = item.partition("=")
@@ -93,7 +99,8 @@ def main(argv=None):
             if args.dashboard:
                 from threading import Thread
                 Thread(target=render_dashboard, args=(firewall,), daemon=True).start()
-            firewall.run_live(args.queue, queue_directions=queue_directions); return 0
+            firewall.run_live(args.queue, queue_directions=queue_directions,
+                              drop_to=args.drop_privileges); return 0
         if args.mode == "dashboard": render_dashboard(firewall, once=args.once); return 0
         if args.pcap:
             results=firewall.replay_pcap(args.pcap)

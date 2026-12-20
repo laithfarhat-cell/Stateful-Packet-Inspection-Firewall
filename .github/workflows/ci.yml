@@ -64,10 +64,28 @@ jobs:
             FW=$!
             sleep 3
             kill -0 $FW || { echo "firewall died on startup"; exit 1; }
+            # G1: after binding NFQUEUE the process must run unprivileged
+            EUID_NOW=$(awk "/^Uid:/{print \$3}" /proc/$FW/status)
+            echo "euid after bind: $EUID_NOW"
+            [ "$EUID_NOW" != "0" ] || { echo "privileges were NOT dropped"; exit 1; }
             echo -n smoke > /dev/udp/127.0.0.1/54321
             sleep 2
             kill -0 $FW || { echo "firewall died while handling traffic"; exit 1; }
-            kill $FW || true
+            # G1: SIGTERM must flush events and exit 0 (nudge the queue so a
+            # pending signal is processed promptly), bounded wait
+            kill -TERM $FW
+            for i in $(seq 1 25); do
+              kill -0 $FW 2>/dev/null || break
+              echo -n nudge > /dev/udp/127.0.0.1/54321 || true
+              sleep 0.2
+            done
+            if kill -0 $FW 2>/dev/null; then
+              echo "firewall did not exit on SIGTERM"; kill -9 $FW; exit 1
+            fi
+            RC=0; wait $FW || RC=$?
+            echo "exit code: $RC"
+            [ "$RC" = "0" ] || { echo "expected clean exit 0 after SIGTERM"; exit 1; }
+            test -s /tmp/ev.json || { echo "events file missing or empty after shutdown"; exit 1; }
             iptables -D INPUT -j SPI_SMOKE 2>/dev/null || true
             iptables -F SPI_SMOKE 2>/dev/null || true
             iptables -X SPI_SMOKE 2>/dev/null || true
