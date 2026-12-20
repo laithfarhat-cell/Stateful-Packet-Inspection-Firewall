@@ -48,3 +48,48 @@ A stateless ACL sees a packet header in isolation and may permit an ACK-looking 
 ## Enforcement boundary
 
 Offline replay and synthetic tests are deterministic and do not require privileges. Linux live mode requires root/CAP_NET_ADMIN, the `NFQUEUE` kernel feature, the Python NetfilterQueue binding, and explicit iptables rules. The queue callback blocks while parsing and inspecting; production deployments should size queues, define an explicit queue-bypass policy, monitor drops/latency, test IPv4 and IPv6 routes, and install fail-safe rules appropriate to the host. `scripts/setup_iptables.sh` creates a dedicated chain and has a matching teardown command; it is for disposable test hosts.
+
+## Admission control (limits)
+
+Per-packet admission happens *before* policy evaluation and only for NEW flows:
+per-source half-open cap → global half-open cap → per-source token bucket for
+NEW → hard table cap. The table cap enforces `max_flows` by evicting the oldest
+half-open flow first (SYN-flood victims are cheaper to re-establish than
+established sessions); when nothing evictable exists the packet is dropped
+`TABLE_FULL`. Half-open counters are maintained symmetrically across
+create/mark_established/remove/reap so they are a function of table state, not
+of event history — a property the hypothesis tests re-derive from scratch.
+
+## Port-scan detection
+
+Distinct destination ports per source are counted in a sliding time window
+(deque of timestamps + per-port occurrence counts, so both insert and prune are
+amortized O(1)). Crossing the threshold emits one `PORT_SCAN_SUSPECTED` per
+window and — when `block_seconds > 0` — installs a *time-bounded* source block.
+The block gates only NEW-connection attempts; established flows are exempt by
+construction (the block check runs only on the flow-miss path), which keeps a
+false positive from cutting live sessions.
+
+## Crash policy vs process death
+
+Two independent fail-open/fail-closed axes:
+
+1. **In-process**: an unexpected exception during processing is converted to an
+   `INTERNAL_ERROR` event and the verdict follows `--fail-open/--fail-closed`
+   (default closed). Undecodable input is *not* a crash: it is always dropped
+   `MALFORMED_PACKET`, because passing bytes the parser rejected would turn a
+   malformed-packet attack into a bypass.
+2. **Process death**: decided by the kernel — NFQUEUE without `--queue-bypass`
+   drops while no listener exists; with bypass the kernel accepts. The
+   `--apply --rollback-after` timer additionally restores iptables, so a dead
+   firewall cannot leave the host permanently blackholed.
+
+## Hot reload atomicity
+
+Reloads validate the whole file (rules + `limits` + `scan_detection` +
+networks) *before* touching state; any `RuleValidationError` aborts with the old
+engine still installed. The swap itself happens under the table transaction
+lock, so no packet observes a half-applied configuration; the conntrack table
+is deliberately not rebuilt, which is why ESTABLISHED flows survive. Derived
+state that is cheap to reconstruct (direction cache, scan detector, limits) is
+re-derived; state that represents observed traffic (flows, counters) is not.

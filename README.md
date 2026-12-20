@@ -205,10 +205,48 @@ docker compose up --build
 ## Tests
 
 ```bash
-python -m pytest -q
+python -m pytest -q        # 123 tests, no kernel privileges needed
+ruff check . && mypy core main.py
 ```
 
-Tests cover canonical direction-independent keys, three-way handshake, sequence wrap-around, scan rejection, invalid windows, UDP and ICMP pairing, and deterministic timeout eviction. No kernel privileges are needed.
+The suite covers: PCAP replay (clean subprocess for bug 1.1), direction
+classification against the shipped `rules.yaml`, strict rule-schema validation,
+TCP window scaling, per-direction FSM, `tcp_loose`, RELATED ICMP errors,
+fragments, SYN-flood limits, event logging/rotation/rate limiting, port-scan
+detection, audit mode, metrics, hot reload, crash policy, the iptables safety
+wrapper (DRYRUN), plus **hypothesis property tests** (seq wraparound,
+`canonical_key` symmetry, port-set matching, conntrack counter invariants) and
+**fuzz tests** (`normalize()`/`inspect()` never raise; malformed input is a
+logged DROP).
+
+### Benchmark
+
+```bash
+python scripts/benchmark.py --packets 100000 --profile
+```
+
+Reference result (this container, CPython 3.11 + scapy 2.8): **7,297 packets/s**,
+inspect latency mean 136 µs, p50 127 µs, p95 194 µs, **p99 245 µs**. The profile
+shows the remaining hot path is scapy `haslayer`/`__getitem__` dissection.
+
+### Differential vs Linux conntrack
+
+```bash
+scripts/differential_test.sh   # requires docker; exit 77 = skipped
+```
+
+Runs the same crafted scenarios against an iptables-conntrack baseline chain and
+our NFQUEUE engine inside a privileged container. Intentional, documented
+differences: midstream TCP adoption (conntrack accepts, we drop without
+`tcp_loose`) and non-first fragments (conntrack reassembly wait vs our explicit
+`FRAGMENT_UNSUPPORTED` drop). **Not verified on this development host (no
+docker).**
+
+### CI
+
+`.github/workflows/ci.yml` runs pytest on Ubuntu/Windows/macOS, ruff + mypy on
+Linux, and a container job that builds the image, runs the suite and a replay
+inside it, then attempts a privileged NFQUEUE live smoke.
 
 ## Project map
 
