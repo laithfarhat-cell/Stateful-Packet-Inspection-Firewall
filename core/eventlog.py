@@ -8,11 +8,23 @@ and rate limited so a flood of drops cannot fill the disk (log DoS).
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Callable, Dict, Optional
+
+
+def _open_append(path: Path) -> IO[str]:
+    """Open (creating if needed) for append; new files get mode 0600 on POSIX.
+
+    The event log records security-relevant drop decisions and must not be
+    world-readable by default (G3).  Existing files keep their permissions.
+    """
+    mode = 0o600 if os.name == "posix" else 0o666
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, mode)
+    return os.fdopen(fd, "a")
 
 
 def ecs_event(event: Dict) -> Dict:
@@ -144,7 +156,7 @@ class EventLog:
                 return
             if self._fh is None:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
-                self._fh = self.path.open("a")
+                self._fh = _open_append(self.path)
                 try:
                     self._size = self.path.stat().st_size
                 except OSError:
@@ -178,7 +190,7 @@ class EventLog:
         self._size = 0
         # Keep an active file present after rotation.
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._fh = self.path.open("a")
+        self._fh = _open_append(self.path)
 
     def close(self) -> None:
         with self._lock:

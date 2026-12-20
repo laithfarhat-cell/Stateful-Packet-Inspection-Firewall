@@ -131,6 +131,13 @@ CIDRs, ports outside 0–65535, reversed ranges, bad `action`/`protocol`/`state`
 that names the rule index (e.g. `rules[2].dst_port: invalid port 70000`). Invalid rules
 are never silently ignored.
 
+Resource guardrails apply before evaluation: a rules file larger than **5 MB**
+or a policy with more than **1000 rules** is rejected with a `RuleValidationError`
+that names the limit — the size check runs before the file is even read, so a
+hostile oversized file costs one `stat()`. Event-log files are created with mode
+**0600** on POSIX (existing files keep their permissions), so drop records are
+readable only by the owner.
+
 ```yaml
 default_policy: DROP
 internal_networks:

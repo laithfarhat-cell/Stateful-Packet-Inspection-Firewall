@@ -22,6 +22,11 @@ class RuleValidationError(ValueError):
     """Raised when a rules file or rule dict fails strict schema validation."""
 
 
+# G3 guardrails: refuse absurd config sizes before doing any parse work and
+# cap the rule count so evaluation stays bounded.
+MAX_RULES_FILE_BYTES = 5 * 1024 * 1024   # 5 MB
+MAX_RULES = 1000
+
 ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks", "tcp_loose", "limits", "scan_detection"}
 ALLOWED_SCAN_KEYS = {"window_seconds", "distinct_ports", "block_seconds"}
 ALLOWED_LIMIT_KEYS = {"max_flows", "max_half_open_per_source", "max_half_open_global", "rate_limit"}
@@ -264,7 +269,18 @@ class RuleEngine:
 
     @classmethod
     def from_file(cls, path):
-        text = Path(path).read_text()
+        path = Path(path)
+        # G3: size guard runs before the file is read or parsed at all, so a
+        # hostile 10 GB "rules.yaml" costs one stat() instead of a load.
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            raise RuleValidationError(f"{path}: cannot stat rules file ({exc})") from exc
+        if size > MAX_RULES_FILE_BYTES:
+            raise RuleValidationError(
+                f"{path}: rules file is {size} bytes, which exceeds the "
+                f"5 MB limit (max_rules_file_bytes={MAX_RULES_FILE_BYTES})")
+        text = path.read_text()
         try:
             data = yaml.safe_load(text)
         except yaml.YAMLError as exc:
@@ -281,6 +297,10 @@ class RuleEngine:
         rules = data.get("rules") or []
         if not isinstance(rules, list):
             raise RuleValidationError(f"{path}: 'rules' must be a list")
+        if len(rules) > MAX_RULES:
+            raise RuleValidationError(
+                f"{path}: {len(rules)} rules exceeds the limit of "
+                f"{MAX_RULES} rules (max_rules={MAX_RULES})")
         nets = data.get("internal_networks") or []
         if not isinstance(nets, list):
             raise RuleValidationError(f"{path}: 'internal_networks' must be a list of CIDRs")
