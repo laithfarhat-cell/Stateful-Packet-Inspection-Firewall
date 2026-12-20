@@ -248,6 +248,14 @@ suite uses this, so no root is needed). A live firewall is only useful when the 
 docker compose up --build
 ```
 
+## Production deployment
+
+Before enforcing on a real host, read **[SECURITY.md](SECURITY.md)**: threat
+model and trust boundaries, the hardening checklist (privilege drop, crash
+policy, compose capability limits, token handling), monitoring and alerting
+thresholds for the metrics above, known limitations, and how to report
+vulnerabilities privately.
+
 ## Tests
 
 ```bash
