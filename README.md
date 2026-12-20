@@ -23,20 +23,60 @@ Live Linux mode additionally needs libnetfilter_queue development headers and Py
 ```text
 python main.py [--mode replay|live|dashboard] [--pcap FILE]
                [--rules rules.yaml] [--queue N] [--events FILE]
+               [--internal-net CIDR ...] [--queue-direction N=DIRECTION ...]
                [--dashboard] [--once]
 ```
 
-* `--mode replay` with no PCAP executes a built-in TCP handshake/data/FIN, three half-open SYN samples, and anomaly showcase. The SYN burst illustrates conntrack allocation; this reference implementation does not claim SYN-flood rate limiting or SYN-proxy protection. `--pcap capture.pcap` replays packets in capture order and prints one verdict per packet.
+* `--mode replay` with no PCAP executes a built-in TCP handshake/data/FIN, three half-open SYN samples, and anomaly showcase. The SYN burst illustrates conntrack allocation; this reference implementation does not claim SYN-flood rate limiting or SYN-proxy protection. `--pcap capture.pcap` replays packets in capture order and prints one verdict per packet. Ethernet, Linux SLL/SLL2 and raw-IPv4/IPv6 captures are decoded; non-IP packets (ARP etc.) are printed as `SKIP NON_IP` and counted in `replay_stats`, never as `MALFORMED_PACKET`.
 * `--mode live` binds the configured NFQUEUE queue number and sends NFQUEUE accept/drop verdicts. Add host firewall rules only after reviewing the script and testing recovery access.
+* `--internal-net CIDR` (repeatable) overrides the `internal_networks` list from `rules.yaml`.
+* `--queue-direction N=DIRECTION` (repeatable) pins the direction of packets arriving on live-mode queue `N`, e.g. `--queue-direction 0=INPUT --queue-direction 2=FORWARD` to match the chains used by `scripts/setup_iptables.sh`.
 * `--mode dashboard` prints an updating Rich conntrack view; `--once` renders a snapshot. `--dashboard` can show a snapshot after replay.
 * Dropped packets are appended as one JSON object per line to `firewall_events.json` (or `--events`). Reasons include `INVALID_FLAGS`, `OUT_OF_STATE`, `SEQ_OUT_OF_WINDOW`, and `POLICY_DEFAULT_DENY`.
 
 ## Policy
 
-Rules are evaluated in ascending numeric `priority`; the first complete match wins. Supported keys are `protocol`, `src`/`dst` CIDRs, `src_port`/`dst_port` (integer, inclusive `[low, high]`, or `low-high`), `state`, `direction`, and `interface`. `state` is `NEW`, `ESTABLISHED`, or `INVALID`; actions are `ACCEPT` and `DROP`. A validated established session is fast-pathed, while new sessions require an explicit matching ACCEPT. The supplied sample policy permits inbound new TCP to SSH/HTTP(S) and outbound new traffic; change it to match your environment.
+Rules are evaluated in ascending numeric `priority`; the first complete match wins. Supported keys are `protocol`, `src`/`dst` CIDRs, `src_port`/`dst_port`, `state`, `direction`, and `interface`. `state` is `NEW`, `ESTABLISHED`, `INVALID` (or `RELATED`); actions are `ACCEPT` and `DROP`. A validated established session is fast-pathed, while new sessions require an explicit matching ACCEPT. The supplied sample policy permits inbound new TCP to SSH/HTTP(S) and outbound new traffic; change it to match your environment.
+
+### Port matching (breaking change)
+
+* A YAML **list is a SET of ports**: `dst_port: [80, 443]` matches only ports 80 and 443.
+* Ranges must be written explicitly: `dst_port: "8000-8100"` or `dst_port: {from: 8000, to: 8100}`.
+* Lists may mix all three forms: `dst_port: [22, "8000-8100", {from: 9000, to: 9100}]`.
+* An integer matches exactly; `any` (or omitting the key) matches everything.
+
+> **Migration note:** in releases before this change a two-element list was silently
+> interpreted as an inclusive range, so `dst_port: [80, 443]` opened *every* port from
+> 80 to 443. If you relied on that behaviour, rewrite the rule with an explicit range
+> (`"80-443"`). Two-element lists where both values were meant as a set (e.g.
+> `[22, 22]`) keep working unchanged.
+
+### Direction and `internal_networks`
+
+Packet direction is derived from the top-level `internal_networks` CIDR list:
+
+| source → destination | direction |
+|---|---|
+| internal → external | `OUTBOUND` |
+| external → internal | `INBOUND` |
+| internal → internal | `INTERNAL` |
+| external → external | `EXTERNAL` |
+
+`--internal-net CIDR` (repeatable) overrides the list from `rules.yaml`. In live mode, `--queue-direction N=DIRECTION` pins the direction per NFQUEUE (e.g. `0=INPUT`, `1=OUTPUT`, `2=FORWARD`), which takes precedence over CIDR derivation. Synthetic dict packets may still set `direction` explicitly; when omitted it is derived the same way. With no networks configured the legacy `INBOUND` default applies.
+
+### Strict validation
+
+The rules file is validated at load time. Unknown keys (top level or per rule), invalid
+CIDRs, ports outside 0–65535, reversed ranges, bad `action`/`protocol`/`state`/
+`direction` values and malformed YAML all abort startup with a `RuleValidationError`
+that names the rule index (e.g. `rules[2].dst_port: invalid port 70000`). Invalid rules
+are never silently ignored.
 
 ```yaml
 default_policy: DROP
+internal_networks:
+  - 10.0.0.0/8
+  - 192.168.0.0/16
 rules:
   - priority: 10
     direction: INBOUND
