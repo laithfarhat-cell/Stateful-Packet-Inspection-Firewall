@@ -2,6 +2,7 @@
 """Stateful Packet Inspection Firewall CLI."""
 import argparse
 import logging
+import signal
 from pathlib import Path
 from core.rule_engine import RuleEngine
 from core.interceptor import PacketInterceptor
@@ -44,6 +45,8 @@ def main(argv=None):
                         help="Dry-run: log verdicts but always ACCEPT")
     parser.add_argument("--metrics-port", type=int, default=0,
                         help="Serve Prometheus /metrics on this port (0 = disabled)")
+    parser.add_argument("--no-watch-rules", action="store_true",
+                        help="Disable automatic rules reload on file change (SIGHUP still works)")
     parser.add_argument("--dashboard", action="store_true", help="Show conntrack dashboard (also during live mode)")
     parser.add_argument("--once", action="store_true", help="Render dashboard once")
     args=parser.parse_args(argv)
@@ -57,6 +60,18 @@ def main(argv=None):
                                internal_networks=args.internal_net,
                                tcp_loose=True if args.tcp_loose else None,
                                audit=args.audit)
+    # Hot reload (part 3): poll the rules file and honor SIGHUP where available.
+    from core.rule_watcher import RuleWatcher
+    watcher = RuleWatcher(args.rules, firewall)
+    if not args.no_watch_rules:
+        watcher.start()
+    if hasattr(signal, "SIGHUP"):
+        def _reload_rules(signum, frame):
+            watcher.check_once(force=True)
+        try:
+            signal.signal(signal.SIGHUP, _reload_rules)
+        except ValueError:
+            pass  # not the main thread (e.g. embedded use)
     if args.metrics_port:
         from core.metrics import start_metrics_server
         server = start_metrics_server(firewall.metrics, port=args.metrics_port)

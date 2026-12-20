@@ -27,6 +27,7 @@ class PacketInterceptor:
         self.event_log = event_log or EventLog(event_path, clock=clock)
         self.replay_stats = {"packets": 0, "inspected": 0, "non_ip": 0}
         # Mid-stream pickup (part 2.3): constructor arg overrides rules.yaml.
+        self._tcp_loose_override = tcp_loose is not None
         self.tcp_loose = bool(tcp_loose) if tcp_loose is not None \
             else bool(getattr(rules, "tcp_loose", False))
         # SYN-flood / table / rate limits (part 3), applied from the rules engine.
@@ -60,6 +61,7 @@ class PacketInterceptor:
             "block_seconds": scan_cfg.block_seconds,
         }) if scan_cfg is not None else None
         # Direction source: explicit constructor arg (--internal-net) wins over rules.yaml.
+        self._internal_override = internal_networks is not None
         nets = internal_networks if internal_networks is not None else getattr(rules, "internal_networks", None)
         self.internal_networks = [ipaddress.ip_network(str(n), strict=False) for n in (nets or [])]
 
@@ -300,6 +302,37 @@ class PacketInterceptor:
         if action == "DROP":
             self._log_drop(p, result.state, reason or "OUT_OF_STATE")
         return {"verdict": action, "reason": reason, "state": result.state, "connection_state": policy_state, "packet": p}
+
+    def reload_rules(self, new_rules) -> bool:
+        """Atomically swap in validated rules (part 3, hot reload).
+
+        Existing flows are untouched, so ESTABLISHED sessions survive; CLI
+        overrides (--internal-net/--tcp-loose) keep winning over the new file.
+        Derived config (limits, scan detection, direction networks) is re-applied.
+        """
+        with self.table.transaction():
+            self.rules = new_rules
+            if not self._internal_override:
+                nets = getattr(new_rules, "internal_networks", None)
+                self.internal_networks = [ipaddress.ip_network(str(n), strict=False)
+                                          for n in (nets or [])]
+            if not self._tcp_loose_override:
+                self.tcp_loose = bool(getattr(new_rules, "tcp_loose", False))
+            self.limits = getattr(new_rules, "limits", None) or Limits()
+            self.table.max_flows = self.limits.max_flows if self.limits.max_flows > 0 else None
+            scan_cfg = getattr(new_rules, "scan", None)
+            self.scan = ScanDetector(
+                self.clock,
+                window_seconds=scan_cfg.window_seconds,
+                distinct_ports=scan_cfg.distinct_ports,
+                block_seconds=scan_cfg.block_seconds,
+            ) if scan_cfg is not None else None
+            if getattr(new_rules, "on_hit", None) is None:
+                new_rules.on_hit = lambda index: self.metrics.inc(
+                    "spi_rule_hits_total", rule=str(index))
+        self._write_event({"event": "rules_reloaded", "reason": "RULES_RELOADED",
+                           "rules": len(new_rules.rules)})
+        return True
 
     def _admission_check(self, p, proto, now) -> Optional[str]:
         """Return a drop reason when SYN-flood/table/rate limits reject a NEW flow."""
