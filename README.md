@@ -261,7 +261,11 @@ docker).**
 
 `.github/workflows/ci.yml` runs pytest on Ubuntu/Windows/macOS, ruff + mypy on
 Linux, and a container job that builds the image, runs the suite and a replay
-inside it, then attempts a privileged NFQUEUE live smoke. Two supply-chain jobs
+inside it, then attempts an NFQUEUE live smoke under **dropped capabilities**
+(`--cap-drop ALL` + `NET_ADMIN`/`NET_RAW`, `no-new-privileges` — no
+`--privileged`): the kernel autoloads the NFQUEUE modules when the iptables
+rule is inserted, and the smoke also asserts the G1 privilege drop and clean
+SIGTERM shutdown. Two supply-chain jobs
 round it out: `dependency-audit` runs `pip-audit` over the metadata-installed
 environment and fails on known-vulnerable packages, and `sbom` generates a
 CycloneDX SBOM (scapy/PyYAML/rich/hypothesis/pytest verified present) uploaded

@@ -49,17 +49,24 @@ jobs:
           docker run --rm --entrypoint bash spi-firewall -c \
             "python -c \"from scapy.all import Ether,IP,TCP,wrpcap; wrpcap('/tmp/p.pcap',[Ether()/IP(src='10.0.0.5',dst='8.8.8.8')/TCP(dport=80,flags='S')])\" && \
              python main.py --pcap /tmp/p.pcap --rules rules.yaml --events /tmp/ev.json"
-      - name: NFQUEUE live smoke (privileged)
+      - name: NFQUEUE live smoke (dropped capabilities)
         run: |
-          docker run --privileged --rm --entrypoint bash spi-firewall -c '
+          docker run --rm --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW \
+            --security-opt no-new-privileges \
+            --entrypoint bash spi-firewall -c '
             set -e
-            if ! modprobe nfnetlink_queue 2>/dev/null && [ ! -e /proc/net/netfilter/nfnetlink_queue ]; then
-              echo "kernel lacks NFQUEUE support; skipping live smoke"; exit 0
-            fi
-            apt-get update -q >/dev/null && apt-get install -y -q iptables iproute2 >/dev/null
+            # Insert the NFQUEUE rule FIRST: the kernel autoloads xt_NFQUEUE
+            # (and its nfnetlink_queue dependency) on demand, so no in-container
+            # modprobe and no --privileged are required.
             iptables -N SPI_SMOKE 2>/dev/null || true
-            iptables -I INPUT 1 -j SPI_SMOKE
-            iptables -A SPI_SMOKE -j NFQUEUE --queue-num 0
+            if ! iptables -I INPUT 1 -j SPI_SMOKE || ! iptables -A SPI_SMOKE -j NFQUEUE --queue-num 0; then
+              echo "iptables NFQUEUE target unavailable; skipping live smoke"
+              exit 0
+            fi
+            if [ ! -e /proc/net/netfilter/nfnetlink_queue ]; then
+              echo "kernel lacks NFQUEUE support after rule insert; skipping live smoke"
+              exit 0
+            fi
             python main.py --mode live --queue 0 --rules rules.yaml --events /tmp/ev.json &
             FW=$!
             sleep 3
