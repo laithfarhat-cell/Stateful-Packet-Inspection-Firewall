@@ -13,10 +13,17 @@ A Python user-space SPI firewall prototype with bidirectional five-tuple conntra
 ```bash
 python -m venv .venv
 . .venv/bin/activate
-pip install -r requirements.txt
+pip install -e ".[test,dev]"
 ```
 
-Live Linux mode additionally needs libnetfilter_queue development headers and Python build tools, then `pip install 'NetfilterQueue>=1.1'`. Offline replay runs on supported operating systems without root. Install the project with `pip install .` to expose `spi-firewall`.
+That single command installs the project plus everything the test suite and
+linters need (pytest, hypothesis, ruff, mypy) -- it is exactly what CI runs, so
+a fresh clone that can run `pytest -q` can also reproduce CI. Use
+`pip install -e ".[test]"` for the test dependencies only, or
+`pip install -r requirements.txt` for a plain runtime install (both also carry
+`hypothesis`).
+
+Live Linux mode additionally needs libnetfilter_queue development headers and Python build tools, then `pip install 'NetfilterQueue>=1.1'`. Offline replay runs on supported operating systems without root. Installing the project exposes the `spi-firewall` command.
 
 ## CLI
 
