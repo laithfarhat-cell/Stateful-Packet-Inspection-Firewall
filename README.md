@@ -171,8 +171,39 @@ flows are not installed. Useful to rehearse a policy against production traffic.
 | `spi_rule_hits_total` | counter | `rule` (rule index) |
 | `spi_conntrack_flows` | gauge | `state` |
 | `spi_conntrack_early_drops` | gauge | — |
-| `spi_eventlog_events` | gauge | `stream` (written/suppressed) |
+| `spi_eventlog_events` | counter | `stream` (written/suppressed/http_sent/http_dropped/http_disabled) |
 | `spi_inspect_duration_seconds` | histogram | buckets 0.1 ms … 1 s |
+
+### HTTP event sink (`sinks.http`)
+
+Events can additionally be shipped to an HTTP collector (see
+`docs/HTTP-INGEST.md` for the design) while the local JSONL file stays the
+system of record — the sink is a non-blocking fan-out behind `EventLog`:
+
+```yaml
+sinks:
+  http:
+    url: https://spectra.example/api/v1/ingest   # http(s) only
+    batch_events: 500        # flush on size ...
+    batch_seconds: 1         # ... or age
+    queue_size: 4096         # bounded; full queue drops the oldest event
+    timeout_seconds: 2
+```
+
+* **Off by default** — without `sinks.http.url`, `--sink-http URL`, or the
+  `SPI_SPECTRA_URL` environment variable, behaviour is identical to a build
+  without the sink.
+* **Token from env only**: `SPI_SPECTRA_TOKEN` is sent as a bearer token and
+  is never logged; the schema **rejects** a `token` key in `rules.yaml`.
+* **CLI**: `--sink-http URL` overrides `sinks.http.url` (tuning keys from
+  `rules.yaml` are kept). URL precedence: CLI > `rules.yaml` > `SPI_SPECTRA_URL`.
+* **Delivery** is at-most-once: batches (gzip JSON array of the existing ECS
+  documents) retry with exponential backoff (100 ms → 5 s, jitter, 3 attempts)
+  then drop + `spi_eventlog_events{stream="http_dropped"}`; HTTP 4xx except
+  429 disables the sink until restart (`stream="http_disabled"`, one log line);
+  429/5xx are retried. The packet path never blocks on the sink.
+* `EventLog.close()` flushes the local file first, then best-effort flushes
+  the sink queue on shutdown.
 
 ### Hot reload
 

@@ -94,11 +94,11 @@ def test_shipped_rules_v6_inbound_allowed_port_parity():
     assert result["verdict"] == "ACCEPT"
 
 
-def test_cli_accepts_v6_internal_net(capsys):
+def test_cli_accepts_v6_internal_net(capsys, tmp_path):
     """--internal-net fd00::/8 parses and runs the synthetic showcase."""
     import main as main_module
     rc = main_module.main(["--mode", "replay", "--internal-net", "fd00::/8",
-                           "--events", "none"])
+                           "--events", str(tmp_path / "events.jsonl")])
     assert rc == 0
     out = capsys.readouterr().out
     assert "valid SYN" in out

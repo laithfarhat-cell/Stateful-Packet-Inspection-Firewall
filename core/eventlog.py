@@ -8,12 +8,15 @@ and rate limited so a flood of drops cannot fill the disk (log DoS).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Callable, Dict, Optional
+
+logger = logging.getLogger(__name__)
 
 
 def _open_append(path: Path) -> IO[str]:
@@ -78,7 +81,8 @@ class EventLog:
     def __init__(self, path, max_bytes: int = 10 * 1024 * 1024, backups: int = 3,
                  rate: float = 200.0, burst: float = 400.0,
                  buffer_size: int = 64, flush_interval: float = 1.0,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic,
+                 metrics=None, sink=None):
         # path=None means memory-only (no file) -- handy for tests and embedding.
         self.path = Path(path) if path is not None else None
         self.max_bytes = int(max_bytes)
@@ -99,6 +103,9 @@ class EventLog:
         self._suppressed = 0
         self.total_written = 0
         self.total_suppressed = 0
+        # G6: optional fan-out sink (HTTP) + spi_eventlog_events counters.
+        self._metrics = metrics
+        self.sink = sink
 
     # -- rate limiting ----------------------------------------------------
     def _allow(self, now: float) -> bool:
@@ -119,6 +126,8 @@ class EventLog:
             if not self._allow(now):
                 self._suppressed += 1
                 self.total_suppressed += 1
+                if self._metrics is not None:
+                    self._metrics.inc("spi_eventlog_events", stream="suppressed")
                 return False
             if self._suppressed:
                 summary = {
@@ -133,6 +142,15 @@ class EventLog:
             return True
 
     def _emit(self, obj: Dict) -> None:
+        # G6 fan-out first: the HTTP sink gets every document that reaches the
+        # log, independent of file flushing; failures must never break logging.
+        if self.sink is not None:
+            try:
+                self.sink.offer(obj)
+            except Exception:
+                logger.exception("HTTP sink offer failed (continuing locally)")
+        if self._metrics is not None:
+            self._metrics.inc("spi_eventlog_events", stream="written")
         line = json.dumps(obj, sort_keys=True) + "\n"
         self._buffer.append(line)
         self._buffered_bytes += len(line)
@@ -200,3 +218,11 @@ class EventLog:
                 if self._fh is not None:
                     self._fh.close()
                     self._fh = None
+                if self.sink is not None:
+                    # Best-effort HTTP delivery on shutdown (G6): the local
+                    # file is the system of record; the sink flushes queued
+                    # events and stops its worker.
+                    try:
+                        self.sink.close()
+                    except Exception:
+                        logger.exception("HTTP sink close failed")

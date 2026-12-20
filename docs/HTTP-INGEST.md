@@ -1,5 +1,10 @@
 # Design note: HTTP ingest of events to Spectra
 
+**Status: implemented** (G6) — `core/sink.py` + `sinks.http` schema + `--sink-http`;
+covered by `tests/test_http_sink.py`. Deviations from the sketch below: the
+token is rejected in `rules.yaml` (env `SPI_SPECTRA_TOKEN` only), and a
+disabled sink also counts its refused batch as `http_dropped`.
+
 Stretch goal — ship firewall events to an external observability store
 ("Spectra") over HTTP instead of (or in addition to) the local rotated JSONL.
 
