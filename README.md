@@ -138,6 +138,37 @@ rules:
     action: ACCEPT
 ```
 
+### Audit mode (`--audit`)
+
+Dry-run: every packet is evaluated and every would-drop is logged exactly as in
+enforcement mode (flagged with `audit: true`), but the firewall always ACCEPTs —
+including malformed packets (their would-reason is `MALFORMED_PACKET`). Would-dropped
+flows are not installed. Useful to rehearse a policy against production traffic.
+
+### Metrics (`--metrics-port`)
+
+`--metrics-port 9090` serves Prometheus text format at `GET /metrics` (and
+`GET /healthz`) on `0.0.0.0`. Families:
+
+| Metric | Type | Labels |
+|--------|------|--------|
+| `spi_packets_total` | counter | `verdict`, `reason` |
+| `spi_rule_hits_total` | counter | `rule` (rule index) |
+| `spi_conntrack_flows` | gauge | `state` |
+| `spi_conntrack_early_drops` | gauge | — |
+| `spi_eventlog_events` | gauge | `stream` (written/suppressed) |
+| `spi_inspect_duration_seconds` | histogram | buckets 0.1 ms … 1 s |
+
+### Hot reload
+
+The rules file is watched by content hash (mtime granularity is not reliable) and
+reloaded automatically on change; `kill -HUP <pid>` forces a reload immediately
+(where SIGHUP exists, i.e. not on Windows). Validation happens **before** the swap:
+an invalid file logs a `rules_reload_failed` event with the `RULES_INVALID` reason
+and the old rules stay in force. Existing flows — including ESTABLISHED sessions —
+survive a reload; CLI overrides (`--internal-net`, `--tcp-loose`) keep priority over
+the new file. `--no-watch-rules` disables the background watcher (SIGHUP still works).
+
 ## Live NFQUEUE test (Linux only)
 
 In a disposable VM/container with the required kernel support:
