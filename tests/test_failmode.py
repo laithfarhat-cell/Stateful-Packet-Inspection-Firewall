@@ -1,5 +1,4 @@
 """Part 3: live-mode crash policy -- fail-open / fail-closed (default)."""
-import pytest
 
 from core.interceptor import PacketInterceptor
 from core.rule_engine import RuleEngine

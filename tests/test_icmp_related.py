@@ -7,8 +7,7 @@ src_port/dst_port: null for ICMP.
 """
 from pathlib import Path
 
-from scapy.all import Ether, IP, UDP, IPv6, ICMP, ICMPv6EchoRequest, wrpcap
-from scapy.layers.inet6 import ICMPv6DestUnreach
+from scapy.all import ICMP, IP, UDP, Ether, wrpcap
 
 from core.interceptor import PacketInterceptor
 from core.rule_engine import RuleEngine

@@ -4,7 +4,7 @@ Before the fix non-first fragments had no transport header, normalize() raised
 'unsupported IP protocol', and they were logged as MALFORMED_PACKET -- silently
 indistinguishable from genuinely corrupt packets.
 """
-from scapy.all import IP, Raw, TCP, Ether, wrpcap
+from scapy.all import IP, TCP, Ether, Raw, wrpcap
 
 from core.interceptor import PacketInterceptor
 from core.rule_engine import RuleEngine

@@ -12,7 +12,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import IO, Callable, Dict, Optional
 
 
 def ecs_event(event: Dict) -> Dict:
@@ -77,8 +77,8 @@ class EventLog:
         self.flush_interval = float(flush_interval)
         self._clock = clock
         self._lock = threading.RLock()
-        self._fh = None
-        self._buffer = []
+        self._fh: Optional[IO[str]] = None
+        self._buffer: list[str] = []
         self._buffered_bytes = 0
         self._buffered_since: Optional[float] = None
         self._size = 0
@@ -161,6 +161,8 @@ class EventLog:
                 self._rotate()
 
     def _rotate(self) -> None:
+        if self.path is None:  # memory-only mode never rotates
+            return
         if self._fh is not None:
             self._fh.close()
             self._fh = None

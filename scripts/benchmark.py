@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 def build_pcap(path: Path, n: int = 100_000) -> Path:
     """Write a mixed-traffic PCAP with roughly n packets."""
-    from scapy.all import Ether, ICMP, IP, TCP, UDP, conf, wrpcap
+    from scapy.all import ICMP, IP, TCP, UDP, Ether, conf, wrpcap
 
     conf.verb = 0
     # Explicit MACs avoid scapy's ARP resolution (slow + noisy in containers).

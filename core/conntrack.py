@@ -1,9 +1,9 @@
 """Thread-safe bidirectional 5-tuple connection tracking."""
 from __future__ import annotations
 
+import copy
 import threading
 import time
-import copy
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Optional, Tuple
 

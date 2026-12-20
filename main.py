@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Stateful Packet Inspection Firewall CLI."""
 import argparse
-import logging
 import signal
-from pathlib import Path
-from core.rule_engine import RuleEngine
-from core.interceptor import PacketInterceptor
+
 from cli.dashboard import render_dashboard
+from core.interceptor import PacketInterceptor
+from core.rule_engine import RuleEngine
 
 
 def synthetic_scenarios():

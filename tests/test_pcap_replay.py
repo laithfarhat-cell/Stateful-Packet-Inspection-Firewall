@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from scapy.all import ARP, Ether, IP, Raw, TCP, wrpcap
+from scapy.all import ARP, IP, TCP, Ether, Raw, wrpcap
 from scapy.layers.l2 import CookedLinux, CookedLinuxV2
 from scapy.utils import PcapWriter
 

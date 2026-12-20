@@ -5,9 +5,16 @@ them), so no root or iptables is required.
 """
 import os
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "setup_iptables.sh"
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the safety wrapper is a POSIX shell script")
 
 
 def run_script(tmp_path, *args, env_extra=None):

@@ -1,8 +1,7 @@
-import pytest
 from core.conntrack import ConntrackTable
-from core.rule_engine import RuleEngine
 from core.interceptor import PacketInterceptor
-from core.tcp_fsm import seq_in_window, inspect_tcp, invalid_flags
+from core.rule_engine import RuleEngine
+from core.tcp_fsm import invalid_flags, seq_in_window
 
 ALLOW = RuleEngine([{"priority":1,"protocol":"any","state":"NEW","action":"ACCEPT"}], "DROP")
 

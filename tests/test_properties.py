@@ -2,7 +2,8 @@
 direction classification, and conntrack counter invariants."""
 import ipaddress
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from core.conntrack import ConntrackTable, canonical_key
 from core.interceptor import PacketInterceptor

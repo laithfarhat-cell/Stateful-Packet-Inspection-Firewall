@@ -4,7 +4,6 @@ Drop reasons introduced: HALF_OPEN_LIMIT, TABLE_FULL, RATE_LIMITED.
 """
 import pytest
 
-from core.conntrack import ConntrackTable
 from core.interceptor import PacketInterceptor
 from core.rule_engine import RuleEngine, RuleValidationError
 

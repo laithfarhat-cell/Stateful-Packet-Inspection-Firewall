@@ -1,16 +1,18 @@
 """Packet normalization, deterministic replay, and optional Linux NFQUEUE adapter."""
 from __future__ import annotations
+
 import ipaddress
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
+
 from .conntrack import ConntrackTable
 from .eventlog import EventLog
 from .metrics import Metrics
 from .rule_engine import Limits
 from .scandet import ScanDetector
-from .tcp_fsm import ACK, FIN, RST, SYN, inspect_tcp, correlate_datagram
+from .tcp_fsm import ACK, RST, SYN, correlate_datagram, inspect_tcp
 
 # ICMP error types that quote an original datagram (part 2.4): destination
 # unreachable, source quench, time exceeded, parameter problem; ICMPv6 adds
@@ -110,11 +112,17 @@ class PacketInterceptor:
             out.setdefault("flags", 0); out.setdefault("seq", 0); out.setdefault("ack", 0); out.setdefault("window", 65535)
             out.setdefault("wscale", None)
             return out
-        from scapy.layers.inet import IP, TCP, UDP, ICMP
-        from scapy.layers.inet6 import (IPv6, IPv6ExtHdrFragment, ICMPv6EchoRequest,
-                                        ICMPv6EchoReply, ICMPv6DestUnreach,
-                                        ICMPv6PacketTooBig, ICMPv6TimeExceeded,
-                                        ICMPv6ParamProblem)
+        from scapy.layers.inet import ICMP, IP, TCP, UDP
+        from scapy.layers.inet6 import (
+            ICMPv6DestUnreach,
+            ICMPv6EchoReply,
+            ICMPv6EchoRequest,
+            ICMPv6PacketTooBig,
+            ICMPv6ParamProblem,
+            ICMPv6TimeExceeded,
+            IPv6,
+            IPv6ExtHdrFragment,
+        )
         icmpv6_errors = (ICMPv6DestUnreach, ICMPv6PacketTooBig,
                          ICMPv6TimeExceeded, ICMPv6ParamProblem)
         if isinstance(packet, (bytes, bytearray, memoryview)):
@@ -186,7 +194,7 @@ class PacketInterceptor:
         Dissected quoted packets use scapy's IPerror/UDPerror/TCPerror subclasses,
         and haslayer() matches classes exactly, so isinstance() is used throughout.
         """
-        from scapy.layers.inet import IP, TCP, UDP, ICMP
+        from scapy.layers.inet import ICMP, IP, TCP, UDP
         from scapy.layers.inet6 import IPv6
         if isinstance(inner, (IP, IPv6)):
             qip = inner
@@ -447,7 +455,7 @@ class PacketInterceptor:
             return None
         # Dissected L2 frame: an EtherType that claims IP but carries none is malformed,
         # anything else (ARP, RARP, ...) is simply not an IP packet.
-        from scapy.layers.l2 import Dot1Q, Ether
+        from scapy.layers.l2 import Dot1Q
         if Dot1Q in packet:
             et = packet[Dot1Q].type
         else:
@@ -463,9 +471,9 @@ class PacketInterceptor:
         # Register layer dissectors BEFORE opening the reader: importing only
         # scapy.utils leaves link types 1/101/113/276 unknown, so every packet is
         # yielded as Raw and dropped as MALFORMED (bug 1.1).
-        import scapy.layers.inet   # noqa: F401  IPv4/IPv6 + raw-IP link types 101/228/229
+        import scapy.layers.inet  # noqa: F401  IPv4/IPv6 + raw-IP link types 101/228/229
         import scapy.layers.inet6  # noqa: F401  ICMPv6 etc.
-        import scapy.layers.l2     # noqa: F401  Ethernet (1), Linux SLL (113), SLL2 (276)
+        import scapy.layers.l2  # noqa: F401  Ethernet (1), Linux SLL (113), SLL2 (276)
         from scapy.utils import PcapReader
         results = []
         self.replay_stats = {"packets": 0, "inspected": 0, "non_ip": 0}
@@ -484,8 +492,10 @@ class PacketInterceptor:
         return results
 
     def run_live(self, queue_num=0, queue_directions=None):
-        try: from netfilterqueue import NetfilterQueue
-        except ImportError as exc: raise RuntimeError("Live mode requires NetfilterQueue and Linux NFQUEUE support") from exc
+        try:
+            from netfilterqueue import NetfilterQueue
+        except ImportError as exc:
+            raise RuntimeError("Live mode requires NetfilterQueue and Linux NFQUEUE support") from exc
         queue=NetfilterQueue()
         def callback(nfpacket):
             try:

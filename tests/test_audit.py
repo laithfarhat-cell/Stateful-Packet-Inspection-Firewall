@@ -1,5 +1,5 @@
 """Part 3: audit (dry-run) mode -- evaluate and log, but always ACCEPT."""
-from scapy.all import Ether, IP, TCP, wrpcap
+from scapy.all import IP, TCP, Ether, wrpcap
 
 from core.interceptor import PacketInterceptor
 from core.rule_engine import RuleEngine

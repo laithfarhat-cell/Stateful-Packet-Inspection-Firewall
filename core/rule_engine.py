@@ -9,10 +9,12 @@ Every rule is validated at load time. Unknown keys, bad CIDRs, bad ports, bad
 actions/protocols/states/directions raise RuleValidationError naming the rule index.
 """
 from __future__ import annotations
+
 import ipaddress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
+
 import yaml
 
 

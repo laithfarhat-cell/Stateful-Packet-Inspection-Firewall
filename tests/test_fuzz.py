@@ -2,7 +2,8 @@
 malformed input must end in a logged DROP (the invariant the spec requires)."""
 import math
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from core.interceptor import PacketInterceptor
 from core.rule_engine import RuleEngine

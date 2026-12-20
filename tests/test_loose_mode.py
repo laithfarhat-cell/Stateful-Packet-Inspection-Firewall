@@ -7,10 +7,10 @@ rejected; policy still applies to genuinely new SYNs.
 """
 from pathlib import Path
 
+import pytest
+
 from core.interceptor import PacketInterceptor
 from core.rule_engine import RuleEngine, RuleValidationError
-
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ALLOW = RuleEngine([{"priority": 1, "protocol": "any", "state": "NEW", "action": "ACCEPT"}], "DROP")

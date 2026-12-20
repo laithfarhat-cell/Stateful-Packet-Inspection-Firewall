@@ -1,8 +1,10 @@
 """TCP FSM, anomaly checks, modular sequence arithmetic, and protocol correlation."""
 from __future__ import annotations
+
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
+
 from .conntrack import Flow
 
 MASK32 = 0xffffffff
