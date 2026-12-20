@@ -21,6 +21,20 @@ class Inspection:
     connection_state: str = "INVALID"
 
 
+def derive_summary(initiator_state: str, responder_state: str) -> str:
+    """Session summary state derived from the two per-endpoint states.
+
+    Follows the initiator's endpoint (so displays read like the old single state),
+    but the session is CLOSED only when *both* halves are, and TIME_WAIT dominates
+    once either half entered it -- the flow must linger even after the peer closed.
+    """
+    if initiator_state == "CLOSED" and responder_state == "CLOSED":
+        return "CLOSED"
+    if "TIME_WAIT" in (initiator_state, responder_state):
+        return "TIME_WAIT"
+    return initiator_state
+
+
 def seq_lt(a: int, b: int) -> bool:
     """RFC-style serial comparison, defined when values differ by less than 2^31."""
     delta = ((a & MASK32) - (b & MASK32)) & MASK32
@@ -85,15 +99,17 @@ def inspect_tcp(flow: Optional[Flow], forward: bool, flags: int, seq: int, ack: 
         expected = d.expected_seq
         if expected is None or not seq_in_window(seq, expected, max(scaled_window(peer), 1)):
             return Inspection(False, state, "SEQ_OUT_OF_WINDOW")
+        d.state = peer.state = "CLOSED"
         flow.state = "CLOSED"
-        return Inspection(True, flow.state, "", "ESTABLISHED")
+        return Inspection(True, "CLOSED", "", "ESTABLISHED")
 
     if state == "SYN_SENT":
         if not forward and flags & (SYN | ACK) == (SYN | ACK):
             # ACK must cover the initiating SYN sequence number.
             init = flow.directions[True].expected_seq
             if init is not None and ack != init: return Inspection(False, state, "SEQ_OUT_OF_WINDOW")
-            flow.directions[False].state = "SYN_RECEIVED"
+            flow.directions[False].state = "SYN_RECEIVED"  # responder sends SYN-ACK
+            flow.directions[True].state = "SYN_RECEIVED"   # initiator receives SYN-ACK
             flow.state = "SYN_RECEIVED"
         elif forward and flags & SYN and not flags & ACK:
             pass
@@ -104,7 +120,8 @@ def inspect_tcp(flow: Optional[Flow], forward: bool, flags: int, seq: int, ack: 
                 return Inspection(False, state, "SEQ_OUT_OF_WINDOW")
             flow.state = "ESTABLISHED"
             flow.directions[True].state = flow.directions[False].state = "ESTABLISHED"
-        elif not forward and flags & SYN and flags & ACK: pass
+        elif not forward and flags & SYN and flags & ACK:
+            flow.directions[False].state = "SYN_RECEIVED"  # retransmitted SYN-ACK
         else: return Inspection(False, state, "OUT_OF_STATE")
     elif state in ("CLOSED",):
         return Inspection(False, state, "OUT_OF_STATE")
@@ -119,24 +136,32 @@ def inspect_tcp(flow: Optional[Flow], forward: bool, flags: int, seq: int, ack: 
             tolerance = max(scaled_window(d), scaled_window(peer), 1)
             if not seq_near(ack, peer.expected_seq, tolerance):
                 return Inspection(False, state, "SEQ_OUT_OF_WINDOW")
+        # Per-endpoint close transitions (RFC 9293), tracked per direction like
+        # nf_conntrack instead of one shared session state (part 2.2).
         if flags & FIN:
-            if state == "ESTABLISHED": flow.state = "FIN_WAIT_1" if forward else "CLOSE_WAIT"
-            elif state == "FIN_WAIT_1": flow.state = "CLOSING"
-            elif state == "FIN_WAIT_2": flow.state = "TIME_WAIT"
-            elif state == "CLOSE_WAIT": flow.state = "LAST_ACK"
-        elif state == "FIN_WAIT_1" and flags & ACK:
-            flow.state = "FIN_WAIT_2"
-        elif state == "CLOSING" and flags & ACK:
-            flow.state = "TIME_WAIT"
-        elif state == "LAST_ACK" and flags & ACK:
-            flow.state = "CLOSED"
+            # The peer receives our FIN:
+            if peer.state == "ESTABLISHED": peer.state = "CLOSE_WAIT"
+            elif peer.state == "FIN_WAIT_1": peer.state = "CLOSING"    # simultaneous close
+            elif peer.state == "FIN_WAIT_2": peer.state = "TIME_WAIT"
+            # We send our FIN:
+            if d.state == "ESTABLISHED": d.state = "FIN_WAIT_1"
+            elif d.state == "CLOSE_WAIT": d.state = "LAST_ACK"
+            # An ACK of a FIN carried in the same segment is applied on the next
+            # packet (mirrors the old FIN-precedence-over-ACK behaviour).
+        elif flags & ACK:
+            # Our ACK acknowledges a FIN the peer already sent:
+            if peer.state == "FIN_WAIT_1": peer.state = "FIN_WAIT_2"
+            elif peer.state == "CLOSING": peer.state = "TIME_WAIT"
+            elif peer.state == "LAST_ACK": peer.state = "CLOSED"
+            # Deferred ACK of our own FIN after a crossed FIN+ACK:
+            if d.state == "CLOSING": d.state = "TIME_WAIT"
     # Payload and SYN/FIN consume sequence space; all additions wrap modulo 2^32.
     consumed = payload_len + bool(flags & SYN) + bool(flags & FIN)
     d.expected_seq = ((seq + consumed) & MASK32) if consumed else ((d.expected_seq if d.expected_seq is not None else seq) & MASK32)
     d.window = max(0, int(window))
     d.packets += 1; d.bytes += payload_len
     d.last_seen = now; flow.last_seen = now
-    d.state = flow.state
+    flow.state = derive_summary(flow.directions[True].state, flow.directions[False].state)
     return Inspection(True, flow.state, "", "ESTABLISHED")
 
 

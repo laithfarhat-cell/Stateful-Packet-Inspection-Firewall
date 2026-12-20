@@ -120,6 +120,8 @@ class PacketInterceptor:
                 if proto == "TCP" and int(p["flags"]) & SYN:
                     d=flow.directions[True]; d.expected_seq=(int(p["seq"])+1)&0xffffffff; d.window=int(p["window"])
                     if p.get("wscale") is not None: d.wscale=max(0, min(int(p["wscale"]), 14))
+                    # Responder received the SYN (passive-open side), like nf_conntrack.
+                    flow.directions[False].state="SYN_RECEIVED"
                     d.state="SYN_SENT"; flow.state="SYN_SENT"; d.packets += 1; d.last_seen=now
                 elif proto in ("UDP", "ICMP", "ICMPV6"):
                     d=flow.directions[forward]; d.packets += 1; d.bytes += int(p.get("payload_len",0)); d.last_seen=now
