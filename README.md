@@ -261,7 +261,11 @@ docker).**
 
 `.github/workflows/ci.yml` runs pytest on Ubuntu/Windows/macOS, ruff + mypy on
 Linux, and a container job that builds the image, runs the suite and a replay
-inside it, then attempts a privileged NFQUEUE live smoke.
+inside it, then attempts a privileged NFQUEUE live smoke. Two supply-chain jobs
+round it out: `dependency-audit` runs `pip-audit` over the metadata-installed
+environment and fails on known-vulnerable packages, and `sbom` generates a
+CycloneDX SBOM (scapy/PyYAML/rich/hypothesis/pytest verified present) uploaded
+as the `sbom-cyclonedx` artifact.
 
 ## Project map
 

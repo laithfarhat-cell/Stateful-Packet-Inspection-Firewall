@@ -49,8 +49,10 @@ def test_ci_installs_from_project_metadata():
         "CI container test step must install via the [test] extra")
     # No test/dev packages may be listed inline in CI any more, otherwise an
     # incomplete pyproject/requirements would keep passing CI while failing
-    # fresh local clones.
-    assert "hypothesis" not in text, "hypothesis is installed inline in CI"
+    # fresh local clones.  (The SBOM job may *mention* package names in its
+    # component check — only inline installs are forbidden.)
+    assert not re.search(r"pip install[^\n]*\bhypothesis\b", text), (
+        "hypothesis is installed inline in CI")
     assert not re.search(r"pip install[^\n]*\bmypy\b", text), (
         "mypy is installed inline in CI")
     assert not re.search(r"pip install[^\n]*\bruff\b", text), (
