@@ -71,7 +71,7 @@ Packet direction is derived from the top-level `internal_networks` CIDR list:
 | internal → internal | `INTERNAL` |
 | external → external | `EXTERNAL` |
 
-`--internal-net CIDR` (repeatable) overrides the list from `rules.yaml`. In live mode, `--queue-direction N=DIRECTION` pins the direction per NFQUEUE (e.g. `0=INPUT`, `1=OUTPUT`, `2=FORWARD`), which takes precedence over CIDR derivation. Synthetic dict packets may still set `direction` explicitly; when omitted it is derived the same way. With no networks configured the legacy `INBOUND` default applies.
+`--internal-net CIDR` (repeatable) overrides the list from `rules.yaml`. IPv6 works identically: CIDRs may be v4 or v6 (both can be listed, e.g. RFC1918 plus ULA `fc00::/7`, which the shipped `rules.yaml` includes), and every direction in the table above is derived the same way for v6 and mixed-family pairs. In live mode, `--queue-direction N=DIRECTION` pins the direction per NFQUEUE (e.g. `0=INPUT`, `1=OUTPUT`, `2=FORWARD`), which takes precedence over CIDR derivation. Synthetic dict packets may still set `direction` explicitly; when omitted it is derived the same way. With no networks configured the legacy `INBOUND` default applies.
 
 ### Mid-stream pickup (`tcp_loose`)
 
