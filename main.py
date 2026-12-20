@@ -47,6 +47,15 @@ def main(argv=None):
                         help="Serve Prometheus /metrics on this port (0 = disabled)")
     parser.add_argument("--no-watch-rules", action="store_true",
                         help="Disable automatic rules reload on file change (SIGHUP still works)")
+    crash = parser.add_mutually_exclusive_group()
+    crash.add_argument("--fail-open", dest="fail_open", action="store_true",
+                       help="Crash policy: pass packets if processing unexpectedly fails")
+    crash.add_argument("--fail-closed", dest="fail_open", action="store_false",
+                       help="Crash policy: drop packets if processing fails (default)")
+    parser.set_defaults(fail_open=False)
+    parser.add_argument("--queue-bypass", action="store_true",
+                        help="Hint for setup_iptables.sh: add --queue-bypass so the "
+                             "kernel ACCEPTs packets while the firewall is not running")
     parser.add_argument("--dashboard", action="store_true", help="Show conntrack dashboard (also during live mode)")
     parser.add_argument("--once", action="store_true", help="Render dashboard once")
     args=parser.parse_args(argv)
@@ -59,7 +68,7 @@ def main(argv=None):
     firewall=PacketInterceptor(RuleEngine.from_file(args.rules), event_path=args.events,
                                internal_networks=args.internal_net,
                                tcp_loose=True if args.tcp_loose else None,
-                               audit=args.audit)
+                               audit=args.audit, fail_open=args.fail_open)
     # Hot reload (part 3): poll the rules file and honor SIGHUP where available.
     from core.rule_watcher import RuleWatcher
     watcher = RuleWatcher(args.rules, firewall)
@@ -77,6 +86,10 @@ def main(argv=None):
         server = start_metrics_server(firewall.metrics, port=args.metrics_port)
         print(f"Prometheus metrics on :{server.server_address[1]}/metrics")
     if args.mode == "live":
+        if args.queue_bypass:
+            print("NOTE: apply rules with QUEUE_BYPASS=1 to pass --queue-bypass to "
+                  "NFQUEUE (kernel ACCEPTs while the firewall process is down):")
+            print(f"  sudo QUEUE={args.queue} QUEUE_BYPASS=1 scripts/setup_iptables.sh setup")
         if args.dashboard:
             from threading import Thread
             Thread(target=render_dashboard, args=(firewall,), daemon=True).start()

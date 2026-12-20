@@ -20,7 +20,7 @@ ICMP_ERROR_TYPES = {"ICMP": (3, 4, 11, 12), "ICMPV6": (1, 2, 3, 4)}
 class PacketInterceptor:
     def __init__(self, rules, table=None, event_path="firewall_events.json", clock=time.monotonic,
                  internal_networks=None, tcp_loose=None, event_log=None, audit=False,
-                 metrics=None):
+                 metrics=None, fail_open=False):
         self.rules = rules; self.table = table or ConntrackTable(clock=clock); self.clock = clock
         self.event_path = Path(event_path); self.events = []
         # Buffered/rotating/ECS/rate-limited writer (part 3, logging).
@@ -38,6 +38,9 @@ class PacketInterceptor:
         # Port-scan detection (part 3): None when disabled in the rules file.
         # Audit/dry-run mode (part 3): log the verdict, always ACCEPT.
         self.audit = bool(audit)
+        # Crash policy (part 3): fail-open passes packets when processing
+        # unexpectedly fails; the default fail-closed drops them.
+        self.fail_open = bool(fail_open)
         # Prometheus metrics (part 3): packets, rule hits, conntrack, latency.
         self.metrics = metrics or Metrics()
         self.metrics.register_gauge(
@@ -186,8 +189,11 @@ class PacketInterceptor:
     def inspect(self, packet, direction: Optional[str] = None) -> Dict[str, Any]:
         # Keep lookup, validation, FSM transition, and table insertion atomic per firewall.
         started = time.perf_counter()
-        with self.table.transaction():
-            result = self._inspect(packet, direction)
+        try:
+            with self.table.transaction():
+                result = self._inspect(packet, direction)
+        except Exception:
+            result = self._internal_error()
         self.metrics.observe("spi_inspect_duration_seconds", time.perf_counter() - started)
         self.metrics.inc("spi_packets_total", verdict=result.get("verdict", "?"),
                          reason=result.get("reason") or "none")
@@ -195,6 +201,16 @@ class PacketInterceptor:
             # Dry-run: the drop is already logged; pass the packet through instead.
             result = dict(result, verdict="ACCEPT", would_verdict="DROP", audit=True)
         return result
+
+    def _internal_error(self) -> Dict[str, Any]:
+        """Processing crashed: apply the crash policy and log INTERNAL_ERROR."""
+        try:
+            self._write_event({"event": "INTERNAL_ERROR", "reason": "INTERNAL_ERROR"})
+        except Exception:
+            pass  # never let error reporting crash the crash handler
+        return {"verdict": "ACCEPT" if self.fail_open else "DROP",
+                "reason": "INTERNAL_ERROR", "state": "INVALID",
+                "connection_state": "INVALID", "packet": None}
 
     def _inspect(self, packet, direction: Optional[str] = None) -> Dict[str, Any]:
         try:

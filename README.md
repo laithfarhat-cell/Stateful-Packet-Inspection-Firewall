@@ -174,13 +174,29 @@ the new file. `--no-watch-rules` disables the background watcher (SIGHUP still w
 In a disposable VM/container with the required kernel support:
 
 ```bash
-sudo QUEUE=0 scripts/setup_iptables.sh setup
+# Apply with a 120 s auto-rollback: iptables is restored automatically unless
+# you confirm within the window — so a crashed/abandoned session cannot leave
+# the host blackholed:
+sudo QUEUE=0 scripts/setup_iptables.sh --apply --rollback-after 120
 sudo python main.py --mode live --queue 0
-# stop the firewall, then always remove the test rules:
+# Within the window, once you are happy with the setup:
+sudo scripts/setup_iptables.sh --confirm
+# Or tear everything down (also cancels a pending rollback):
 sudo scripts/setup_iptables.sh teardown
 ```
 
-The helper queues INPUT and FORWARD traffic through its dedicated chain. A live firewall is only useful when the host's routing and rule placement are understood. Ensure console/SSH recovery before experimenting. Docker Compose requests `NET_ADMIN` and host networking; review the rules and run only in a controlled environment:
+**Crash policy.** `--fail-closed` (default) drops a packet when processing
+unexpectedly fails and logs an `INTERNAL_ERROR` event; `--fail-open` passes it
+through instead (still logged). *Process death* is handled at the kernel level:
+without `--queue-bypass` the NFQUEUE target drops packets while no process is
+listening (fail-closed); with `QUEUE_BYPASS=1` for the script (or the
+`--queue-bypass` CLI hint) the kernel ACCEPTs them instead (fail-open). The
+auto-rollback timer then restores iptables after `--rollback-after` seconds
+regardless.
+
+The helper queues INPUT and FORWARD traffic through its dedicated chain. `DRYRUN=1`
+makes the script print its iptables commands instead of executing them (the test
+suite uses this, so no root is needed). A live firewall is only useful when the host's routing and rule placement are understood. Ensure console/SSH recovery before experimenting. Docker Compose requests `NET_ADMIN` and host networking; review the rules and run only in a controlled environment:
 
 ```bash
 docker compose up --build
