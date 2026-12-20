@@ -64,7 +64,7 @@ jobs:
             FW=$!
             sleep 3
             kill -0 $FW || { echo "firewall died on startup"; exit 1; }
-            python -c 'import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.sendto(b"smoke", ("127.0.0.1", 54321))'
+            echo -n smoke > /dev/udp/127.0.0.1/54321
             sleep 2
             kill -0 $FW || { echo "firewall died while handling traffic"; exit 1; }
             kill $FW || true
