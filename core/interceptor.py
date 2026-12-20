@@ -1,11 +1,12 @@
 """Packet normalization, deterministic replay, and optional Linux NFQUEUE adapter."""
 from __future__ import annotations
 import ipaddress
-import json, time
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 from .conntrack import ConntrackTable
+from .eventlog import EventLog
 from .rule_engine import Limits
 from .tcp_fsm import ACK, FIN, RST, SYN, inspect_tcp, correlate_datagram
 
@@ -16,9 +17,11 @@ ICMP_ERROR_TYPES = {"ICMP": (3, 4, 11, 12), "ICMPV6": (1, 2, 3, 4)}
 
 class PacketInterceptor:
     def __init__(self, rules, table=None, event_path="firewall_events.json", clock=time.monotonic,
-                 internal_networks=None, tcp_loose=None):
+                 internal_networks=None, tcp_loose=None, event_log=None):
         self.rules = rules; self.table = table or ConntrackTable(clock=clock); self.clock = clock
         self.event_path = Path(event_path); self.events = []
+        # Buffered/rotating/ECS/rate-limited writer (part 3, logging).
+        self.event_log = event_log or EventLog(event_path, clock=clock)
         self.replay_stats = {"packets": 0, "inspected": 0, "non_ip": 0}
         # Mid-stream pickup (part 2.3): constructor arg overrides rules.yaml.
         self.tcp_loose = bool(tcp_loose) if tcp_loose is not None \
@@ -290,9 +293,14 @@ class PacketInterceptor:
             event["icmp_id"]=p.get("icmp_id")
         else:
             event["src_port"]=p.get("src_port"); event["dst_port"]=p.get("dst_port")
+        self._write_event(event)
+
+    def _write_event(self, event):
+        """Record an event in memory (capped) and through the buffered event log."""
         self.events.append(event)
-        self.event_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.event_path.open("a") as f: f.write(json.dumps(event, sort_keys=True)+"\n")
+        if len(self.events) > 10000:
+            del self.events[:2000]
+        self.event_log.write(event)
 
     def replay(self, packets):
         return [self.inspect(p) for p in packets]
