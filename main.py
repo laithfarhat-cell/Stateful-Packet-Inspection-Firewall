@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Stateful Packet Inspection Firewall CLI."""
 import argparse
-import logging
-from pathlib import Path
-from core.rule_engine import RuleEngine
-from core.interceptor import PacketInterceptor
+import signal
+
 from cli.dashboard import render_dashboard
+from core.interceptor import PacketInterceptor
+from core.rule_engine import RuleEngine
 
 
 def synthetic_scenarios():
@@ -33,25 +33,80 @@ def main(argv=None):
     parser.add_argument("--pcap", help="Read packets from a PCAP file in replay mode")
     parser.add_argument("--rules", default="rules.yaml")
     parser.add_argument("--queue", type=int, default=0, help="Linux NFQUEUE number")
+    parser.add_argument("--internal-net", action="append", metavar="CIDR", default=None,
+                        help="Override rules.yaml internal_networks (repeatable)")
+    parser.add_argument("--queue-direction", action="append", metavar="N=DIRECTION", default=None,
+                        help="Pin live-mode direction per queue, e.g. 0=INPUT 1=OUTPUT 2=FORWARD (repeatable)")
     parser.add_argument("--events", default="firewall_events.json")
+    parser.add_argument("--tcp-loose", action="store_true",
+                        help="Adopt mid-stream TCP flows (nf_conntrack_tcp_loose semantics)")
+    parser.add_argument("--audit", action="store_true",
+                        help="Dry-run: log verdicts but always ACCEPT")
+    parser.add_argument("--metrics-port", type=int, default=0,
+                        help="Serve Prometheus /metrics on this port (0 = disabled)")
+    parser.add_argument("--no-watch-rules", action="store_true",
+                        help="Disable automatic rules reload on file change (SIGHUP still works)")
+    crash = parser.add_mutually_exclusive_group()
+    crash.add_argument("--fail-open", dest="fail_open", action="store_true",
+                       help="Crash policy: pass packets if processing unexpectedly fails")
+    crash.add_argument("--fail-closed", dest="fail_open", action="store_false",
+                       help="Crash policy: drop packets if processing fails (default)")
+    parser.set_defaults(fail_open=False)
+    parser.add_argument("--queue-bypass", action="store_true",
+                        help="Hint for setup_iptables.sh: add --queue-bypass so the "
+                             "kernel ACCEPTs packets while the firewall is not running")
     parser.add_argument("--dashboard", action="store_true", help="Show conntrack dashboard (also during live mode)")
     parser.add_argument("--once", action="store_true", help="Render dashboard once")
     args=parser.parse_args(argv)
-    firewall=PacketInterceptor(RuleEngine.from_file(args.rules), event_path=args.events)
-    if args.mode == "live":
-        if args.dashboard:
-            from threading import Thread
-            Thread(target=render_dashboard, args=(firewall,), daemon=True).start()
-        firewall.run_live(args.queue); return 0
-    if args.mode == "dashboard": render_dashboard(firewall, once=args.once); return 0
-    if args.pcap:
-        results=firewall.replay_pcap(args.pcap)
-        for i, result in enumerate(results, 1): print(f"{i:05d} {result['verdict']:6} {result['reason'] or result['state']}")
-    else:
-        for name, packet in synthetic_scenarios():
-            result=firewall.inspect(packet); print(f"{name:20} {result['verdict']:6} {result['reason'] or result['state']}")
-    print(f"Active conntrack sessions: {len(firewall.table)}")
-    if args.dashboard: render_dashboard(firewall, once=args.once)
-    return 0
+    queue_directions = {}
+    for item in args.queue_direction or []:
+        q, _, direction = item.partition("=")
+        if not direction or not q.isdigit():
+            parser.error(f"--queue-direction expects N=DIRECTION, got {item!r}")
+        queue_directions[int(q)] = direction.upper()
+    firewall=PacketInterceptor(RuleEngine.from_file(args.rules), event_path=args.events,
+                               internal_networks=args.internal_net,
+                               tcp_loose=True if args.tcp_loose else None,
+                               audit=args.audit, fail_open=args.fail_open)
+    # Hot reload (part 3): poll the rules file and honor SIGHUP where available.
+    from core.rule_watcher import RuleWatcher
+    watcher = RuleWatcher(args.rules, firewall)
+    if not args.no_watch_rules:
+        watcher.start()
+    if hasattr(signal, "SIGHUP"):
+        def _reload_rules(signum, frame):
+            watcher.check_once(force=True)
+        try:
+            signal.signal(signal.SIGHUP, _reload_rules)
+        except ValueError:
+            pass  # not the main thread (e.g. embedded use)
+    if args.metrics_port:
+        from core.metrics import start_metrics_server
+        server = start_metrics_server(firewall.metrics, port=args.metrics_port)
+        print(f"Prometheus metrics on :{server.server_address[1]}/metrics")
+    try:
+        if args.mode == "live":
+            if args.queue_bypass:
+                print("NOTE: apply rules with QUEUE_BYPASS=1 to pass --queue-bypass to "
+                      "NFQUEUE (kernel ACCEPTs while the firewall process is down):")
+                print(f"  sudo QUEUE={args.queue} QUEUE_BYPASS=1 scripts/setup_iptables.sh setup")
+            if args.dashboard:
+                from threading import Thread
+                Thread(target=render_dashboard, args=(firewall,), daemon=True).start()
+            firewall.run_live(args.queue, queue_directions=queue_directions); return 0
+        if args.mode == "dashboard": render_dashboard(firewall, once=args.once); return 0
+        if args.pcap:
+            results=firewall.replay_pcap(args.pcap)
+            for i, result in enumerate(results, 1): print(f"{i:05d} {result['verdict']:6} {result['reason'] or result['state']}")
+        else:
+            for name, packet in synthetic_scenarios():
+                result=firewall.inspect(packet); print(f"{name:20} {result['verdict']:6} {result['reason'] or result['state']}")
+        print(f"Active conntrack sessions: {len(firewall.table)}")
+        if args.dashboard: render_dashboard(firewall, once=args.once)
+        return 0
+    finally:
+        # Buffered event log: persist pending drops on every exit path (replay,
+        # synthetic scenarios, live shutdown), or short runs write nothing.
+        firewall.event_log.close()
 
 if __name__ == "__main__": raise SystemExit(main())

@@ -23,20 +23,111 @@ Live Linux mode additionally needs libnetfilter_queue development headers and Py
 ```text
 python main.py [--mode replay|live|dashboard] [--pcap FILE]
                [--rules rules.yaml] [--queue N] [--events FILE]
+               [--internal-net CIDR ...] [--queue-direction N=DIRECTION ...]
                [--dashboard] [--once]
 ```
 
-* `--mode replay` with no PCAP executes a built-in TCP handshake/data/FIN, three half-open SYN samples, and anomaly showcase. The SYN burst illustrates conntrack allocation; this reference implementation does not claim SYN-flood rate limiting or SYN-proxy protection. `--pcap capture.pcap` replays packets in capture order and prints one verdict per packet.
+* `--mode replay` with no PCAP executes a built-in TCP handshake/data/FIN, three half-open SYN samples, and anomaly showcase. The SYN burst illustrates conntrack allocation; this reference implementation does not claim SYN-flood rate limiting or SYN-proxy protection. `--pcap capture.pcap` replays packets in capture order and prints one verdict per packet. Ethernet, Linux SLL/SLL2 and raw-IPv4/IPv6 captures are decoded; non-IP packets (ARP etc.) are printed as `SKIP NON_IP` and counted in `replay_stats`, never as `MALFORMED_PACKET`.
 * `--mode live` binds the configured NFQUEUE queue number and sends NFQUEUE accept/drop verdicts. Add host firewall rules only after reviewing the script and testing recovery access.
+* `--internal-net CIDR` (repeatable) overrides the `internal_networks` list from `rules.yaml`.
+* `--tcp-loose` enables mid-stream pickup of in-flight TCP flows (see Policy below).
+* `--queue-direction N=DIRECTION` (repeatable) pins the direction of packets arriving on live-mode queue `N`, e.g. `--queue-direction 0=INPUT --queue-direction 2=FORWARD` to match the chains used by `scripts/setup_iptables.sh`.
 * `--mode dashboard` prints an updating Rich conntrack view; `--once` renders a snapshot. `--dashboard` can show a snapshot after replay.
-* Dropped packets are appended as one JSON object per line to `firewall_events.json` (or `--events`). Reasons include `INVALID_FLAGS`, `OUT_OF_STATE`, `SEQ_OUT_OF_WINDOW`, and `POLICY_DEFAULT_DENY`.
+* Dropped packets are appended as one JSON object per line to `firewall_events.json` (or `--events`). Reasons include `INVALID_FLAGS`, `OUT_OF_STATE`, `SEQ_OUT_OF_WINDOW`, `POLICY_DEFAULT_DENY`, `FRAGMENT_UNSUPPORTED`, `MALFORMED_PACKET`, `HALF_OPEN_LIMIT`, `TABLE_FULL`, `RATE_LIMITED`, `SOURCE_BLOCKED`, `INTERNAL_ERROR`, and `LOG_RATE_LIMITED` (event-log summaries). ICMP drop events log `icmp_type`, `icmp_code` and `icmp_id` instead of null ports.
 
 ## Policy
 
-Rules are evaluated in ascending numeric `priority`; the first complete match wins. Supported keys are `protocol`, `src`/`dst` CIDRs, `src_port`/`dst_port` (integer, inclusive `[low, high]`, or `low-high`), `state`, `direction`, and `interface`. `state` is `NEW`, `ESTABLISHED`, or `INVALID`; actions are `ACCEPT` and `DROP`. A validated established session is fast-pathed, while new sessions require an explicit matching ACCEPT. The supplied sample policy permits inbound new TCP to SSH/HTTP(S) and outbound new traffic; change it to match your environment.
+Rules are evaluated in ascending numeric `priority`; the first complete match wins. Supported keys are `protocol`, `src`/`dst` CIDRs, `src_port`/`dst_port`, `state`, `direction`, and `interface`. `state` is `NEW`, `ESTABLISHED`, `INVALID` (or `RELATED`); actions are `ACCEPT` and `DROP`. A validated established session is fast-pathed, while new sessions require an explicit matching ACCEPT. The supplied sample policy permits inbound new TCP to SSH/HTTP(S) and outbound new traffic; change it to match your environment.
+
+### Port matching (breaking change)
+
+* A YAML **list is a SET of ports**: `dst_port: [80, 443]` matches only ports 80 and 443.
+* Ranges must be written explicitly: `dst_port: "8000-8100"` or `dst_port: {from: 8000, to: 8100}`.
+* Lists may mix all three forms: `dst_port: [22, "8000-8100", {from: 9000, to: 9100}]`.
+* An integer matches exactly; `any` (or omitting the key) matches everything.
+
+> **Migration note:** in releases before this change a two-element list was silently
+> interpreted as an inclusive range, so `dst_port: [80, 443]` opened *every* port from
+> 80 to 443. If you relied on that behaviour, rewrite the rule with an explicit range
+> (`"80-443"`). Two-element lists where both values were meant as a set (e.g.
+> `[22, 22]`) keep working unchanged.
+
+### Direction and `internal_networks`
+
+Packet direction is derived from the top-level `internal_networks` CIDR list:
+
+| source → destination | direction |
+|---|---|
+| internal → external | `OUTBOUND` |
+| external → internal | `INBOUND` |
+| internal → internal | `INTERNAL` |
+| external → external | `EXTERNAL` |
+
+`--internal-net CIDR` (repeatable) overrides the list from `rules.yaml`. In live mode, `--queue-direction N=DIRECTION` pins the direction per NFQUEUE (e.g. `0=INPUT`, `1=OUTPUT`, `2=FORWARD`), which takes precedence over CIDR derivation. Synthetic dict packets may still set `direction` explicitly; when omitted it is derived the same way. With no networks configured the legacy `INBOUND` default applies.
+
+### Mid-stream pickup (`tcp_loose`)
+
+By default a flow that started before the firewall is rejected as `OUT_OF_STATE`.
+Set `tcp_loose: true` in `rules.yaml` (or pass `--tcp-loose`) to adopt in-flight TCP
+segments that carry the ACK flag as `ESTABLISHED`, like Linux
+`nf_conntrack_tcp_loose=1`. This is convenient when starting the firewall on a busy
+host, but it means an ACK probe can create state -- keep it off unless you need it.
+Illegal flag combinations (NULL/XMAS), bare SYNs and RSTs are still rejected, and new
+SYNs still go through normal policy.
+
+### RELATED: ICMP errors
+
+ICMP destination-unreachable / time-exceeded / parameter-problem messages (and
+ICMPv6 equivalents including packet-too-big) whose quoted inner 5-tuple matches an
+existing flow are accepted with `connection_state: RELATED` -- this is what keeps
+path-MTU discovery working. ICMP errors that do not quote a tracked flow are
+evaluated against policy as `NEW` and are usually denied by the default policy.
+Rules may use `state: RELATED`.
+
+### Fragments
+
+Non-first IP fragments (no transport header) are dropped with the explicit reason
+`FRAGMENT_UNSUPPORTED`, never silently as `MALFORMED_PACKET`. First fragments are
+processed normally; this implementation does not reassemble, so fragmented flows are
+partially tracked -- see "Known limitations".
+
+### Port-scan detection (`scan_detection`)
+
+New-connection attempts (TCP SYNs and UDP) are counted per source by distinct
+destination ports inside a sliding window. When the threshold is crossed the
+firewall emits a `PORT_SCAN_SUSPECTED` event (ECS `event.kind: alert`) and, if
+`block_seconds` is set, blocks that source's *new* connections for the configured
+duration with drop reason `SOURCE_BLOCKED` -- the block expires automatically and
+never affects the source's established flows. `scan_detection: false` disables the
+feature; defaults are a 10 s window, 20 distinct ports, alert-only (`block_seconds: 0`).
+
+### SYN-flood protection (`limits`)
+
+The top-level `limits` section controls admission of NEW connections:
+
+* `max_flows` -- hard conntrack table size. When full, the oldest half-open
+  (unfinished handshake) flow is evicted to admit the new SYN; if no half-open flow
+  exists the packet is dropped with `TABLE_FULL`.
+* `max_half_open_per_source` / `max_half_open_global` -- cap unfinished handshakes;
+  excess SYNs are dropped with `HALF_OPEN_LIMIT`. Completing a handshake frees its slot.
+* `limits.rate_limit.rate`/`burst` -- optional per-source token bucket for NEW
+  connections (TCP SYNs, UDP/ICMP flows); excess is dropped with `RATE_LIMITED`.
+  A value of `0` disables a limit; the shipped defaults are table size 65536,
+  128 half-open per source, 4096 half-open globally, rate limiting off.
+
+### Strict validation
+
+The rules file is validated at load time. Unknown keys (top level or per rule), invalid
+CIDRs, ports outside 0–65535, reversed ranges, bad `action`/`protocol`/`state`/
+`direction` values and malformed YAML all abort startup with a `RuleValidationError`
+that names the rule index (e.g. `rules[2].dst_port: invalid port 70000`). Invalid rules
+are never silently ignored.
 
 ```yaml
 default_policy: DROP
+internal_networks:
+  - 10.0.0.0/8
+  - 192.168.0.0/16
 rules:
   - priority: 10
     direction: INBOUND
@@ -47,18 +138,65 @@ rules:
     action: ACCEPT
 ```
 
+### Audit mode (`--audit`)
+
+Dry-run: every packet is evaluated and every would-drop is logged exactly as in
+enforcement mode (flagged with `audit: true`), but the firewall always ACCEPTs —
+including malformed packets (their would-reason is `MALFORMED_PACKET`). Would-dropped
+flows are not installed. Useful to rehearse a policy against production traffic.
+
+### Metrics (`--metrics-port`)
+
+`--metrics-port 9090` serves Prometheus text format at `GET /metrics` (and
+`GET /healthz`) on `0.0.0.0`. Families:
+
+| Metric | Type | Labels |
+|--------|------|--------|
+| `spi_packets_total` | counter | `verdict`, `reason` |
+| `spi_rule_hits_total` | counter | `rule` (rule index) |
+| `spi_conntrack_flows` | gauge | `state` |
+| `spi_conntrack_early_drops` | gauge | — |
+| `spi_eventlog_events` | gauge | `stream` (written/suppressed) |
+| `spi_inspect_duration_seconds` | histogram | buckets 0.1 ms … 1 s |
+
+### Hot reload
+
+The rules file is watched by content hash (mtime granularity is not reliable) and
+reloaded automatically on change; `kill -HUP <pid>` forces a reload immediately
+(where SIGHUP exists, i.e. not on Windows). Validation happens **before** the swap:
+an invalid file logs a `rules_reload_failed` event with the `RULES_INVALID` reason
+and the old rules stay in force. Existing flows — including ESTABLISHED sessions —
+survive a reload; CLI overrides (`--internal-net`, `--tcp-loose`) keep priority over
+the new file. `--no-watch-rules` disables the background watcher (SIGHUP still works).
+
 ## Live NFQUEUE test (Linux only)
 
 In a disposable VM/container with the required kernel support:
 
 ```bash
-sudo QUEUE=0 scripts/setup_iptables.sh setup
+# Apply with a 120 s auto-rollback: iptables is restored automatically unless
+# you confirm within the window — so a crashed/abandoned session cannot leave
+# the host blackholed:
+sudo QUEUE=0 scripts/setup_iptables.sh --apply --rollback-after 120
 sudo python main.py --mode live --queue 0
-# stop the firewall, then always remove the test rules:
+# Within the window, once you are happy with the setup:
+sudo scripts/setup_iptables.sh --confirm
+# Or tear everything down (also cancels a pending rollback):
 sudo scripts/setup_iptables.sh teardown
 ```
 
-The helper queues INPUT and FORWARD traffic through its dedicated chain. A live firewall is only useful when the host's routing and rule placement are understood. Ensure console/SSH recovery before experimenting. Docker Compose requests `NET_ADMIN` and host networking; review the rules and run only in a controlled environment:
+**Crash policy.** `--fail-closed` (default) drops a packet when processing
+unexpectedly fails and logs an `INTERNAL_ERROR` event; `--fail-open` passes it
+through instead (still logged). *Process death* is handled at the kernel level:
+without `--queue-bypass` the NFQUEUE target drops packets while no process is
+listening (fail-closed); with `QUEUE_BYPASS=1` for the script (or the
+`--queue-bypass` CLI hint) the kernel ACCEPTs them instead (fail-open). The
+auto-rollback timer then restores iptables after `--rollback-after` seconds
+regardless.
+
+The helper queues INPUT and FORWARD traffic through its dedicated chain. `DRYRUN=1`
+makes the script print its iptables commands instead of executing them (the test
+suite uses this, so no root is needed). A live firewall is only useful when the host's routing and rule placement are understood. Ensure console/SSH recovery before experimenting. Docker Compose requests `NET_ADMIN` and host networking; review the rules and run only in a controlled environment:
 
 ```bash
 docker compose up --build
@@ -67,10 +205,48 @@ docker compose up --build
 ## Tests
 
 ```bash
-python -m pytest -q
+python -m pytest -q        # 123 tests, no kernel privileges needed
+ruff check . && mypy core main.py
 ```
 
-Tests cover canonical direction-independent keys, three-way handshake, sequence wrap-around, scan rejection, invalid windows, UDP and ICMP pairing, and deterministic timeout eviction. No kernel privileges are needed.
+The suite covers: PCAP replay (clean subprocess for bug 1.1), direction
+classification against the shipped `rules.yaml`, strict rule-schema validation,
+TCP window scaling, per-direction FSM, `tcp_loose`, RELATED ICMP errors,
+fragments, SYN-flood limits, event logging/rotation/rate limiting, port-scan
+detection, audit mode, metrics, hot reload, crash policy, the iptables safety
+wrapper (DRYRUN), plus **hypothesis property tests** (seq wraparound,
+`canonical_key` symmetry, port-set matching, conntrack counter invariants) and
+**fuzz tests** (`normalize()`/`inspect()` never raise; malformed input is a
+logged DROP).
+
+### Benchmark
+
+```bash
+python scripts/benchmark.py --packets 100000 --profile
+```
+
+Reference result (this container, CPython 3.11 + scapy 2.8): **7,297 packets/s**,
+inspect latency mean 136 µs, p50 127 µs, p95 194 µs, **p99 245 µs**. The profile
+shows the remaining hot path is scapy `haslayer`/`__getitem__` dissection.
+
+### Differential vs Linux conntrack
+
+```bash
+scripts/differential_test.sh   # requires docker; exit 77 = skipped
+```
+
+Runs the same crafted scenarios against an iptables-conntrack baseline chain and
+our NFQUEUE engine inside a privileged container. Intentional, documented
+differences: midstream TCP adoption (conntrack accepts, we drop without
+`tcp_loose`) and non-first fragments (conntrack reassembly wait vs our explicit
+`FRAGMENT_UNSUPPORTED` drop). **Not verified on this development host (no
+docker).**
+
+### CI
+
+`.github/workflows/ci.yml` runs pytest on Ubuntu/Windows/macOS, ruff + mypy on
+Linux, and a container job that builds the image, runs the suite and a replay
+inside it, then attempts a privileged NFQUEUE live smoke.
 
 ## Project map
 

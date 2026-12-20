@@ -1,5 +1,6 @@
 """Rich terminal view for conntrack and recent security events."""
 import time
+
 try:
     from rich.console import Console
     from rich.live import Live
