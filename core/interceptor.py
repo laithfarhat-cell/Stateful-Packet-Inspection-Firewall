@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional
 from .conntrack import ConntrackTable
 from .eventlog import EventLog
 from .rule_engine import Limits
+from .scandet import ScanDetector
 from .tcp_fsm import ACK, FIN, RST, SYN, inspect_tcp, correlate_datagram
 
 # ICMP error types that quote an original datagram (part 2.4): destination
@@ -31,6 +32,13 @@ class PacketInterceptor:
         if self.limits.max_flows > 0:
             self.table.max_flows = self.limits.max_flows
         self._rate_buckets: Dict[str, Any] = {}
+        # Port-scan detection (part 3): None when disabled in the rules file.
+        scan_cfg = getattr(rules, "scan", None)
+        self.scan = ScanDetector(clock, **{
+            "window_seconds": scan_cfg.window_seconds,
+            "distinct_ports": scan_cfg.distinct_ports,
+            "block_seconds": scan_cfg.block_seconds,
+        }) if scan_cfg is not None else None
         # Direction source: explicit constructor arg (--internal-net) wins over rules.yaml.
         nets = internal_networks if internal_networks is not None else getattr(rules, "internal_networks", None)
         self.internal_networks = [ipaddress.ip_network(str(n), strict=False) for n in (nets or [])]
@@ -201,6 +209,17 @@ class PacketInterceptor:
         if proto in ("ICMP", "ICMPV6"):
             sport = dport = int(p.get("icmp_id") or 0)
         flow = self.table.lookup(p["src_ip"], p["dst_ip"], sport, dport, proto)
+        if flow is None and self.scan is not None:
+            new_attempt = (proto == "TCP" and int(p.get("flags", 0) or 0) & SYN) or proto == "UDP"
+            if new_attempt:
+                src = str(p.get("src_ip"))
+                if self.scan.is_blocked(src):
+                    self._log_drop(p, "INVALID", "SOURCE_BLOCKED")
+                    return {"verdict": "DROP", "reason": "SOURCE_BLOCKED", "state": "INVALID",
+                            "connection_state": "INVALID", "packet": p}
+                scan_event = self.scan.record(src, dport)
+                if scan_event:
+                    self._write_event(scan_event)
         if flow is None and proto == "TCP" and self.tcp_loose:
             # Mid-stream pickup (part 2.3, nf_conntrack_tcp_loose semantics):
             # adopt an in-flight segment as ESTABLISHED. SYN/RST are not adopted.

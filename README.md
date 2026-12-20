@@ -33,7 +33,7 @@ python main.py [--mode replay|live|dashboard] [--pcap FILE]
 * `--tcp-loose` enables mid-stream pickup of in-flight TCP flows (see Policy below).
 * `--queue-direction N=DIRECTION` (repeatable) pins the direction of packets arriving on live-mode queue `N`, e.g. `--queue-direction 0=INPUT --queue-direction 2=FORWARD` to match the chains used by `scripts/setup_iptables.sh`.
 * `--mode dashboard` prints an updating Rich conntrack view; `--once` renders a snapshot. `--dashboard` can show a snapshot after replay.
-* Dropped packets are appended as one JSON object per line to `firewall_events.json` (or `--events`). Reasons include `INVALID_FLAGS`, `OUT_OF_STATE`, `SEQ_OUT_OF_WINDOW`, `POLICY_DEFAULT_DENY`, `FRAGMENT_UNSUPPORTED`, and `MALFORMED_PACKET`. ICMP drop events log `icmp_type`, `icmp_code` and `icmp_id` instead of null ports.
+* Dropped packets are appended as one JSON object per line to `firewall_events.json` (or `--events`). Reasons include `INVALID_FLAGS`, `OUT_OF_STATE`, `SEQ_OUT_OF_WINDOW`, `POLICY_DEFAULT_DENY`, `FRAGMENT_UNSUPPORTED`, `MALFORMED_PACKET`, `HALF_OPEN_LIMIT`, `TABLE_FULL`, `RATE_LIMITED`, `SOURCE_BLOCKED`, `INTERNAL_ERROR`, and `LOG_RATE_LIMITED` (event-log summaries). ICMP drop events log `icmp_type`, `icmp_code` and `icmp_id` instead of null ports.
 
 ## Policy
 
@@ -90,6 +90,16 @@ Non-first IP fragments (no transport header) are dropped with the explicit reaso
 `FRAGMENT_UNSUPPORTED`, never silently as `MALFORMED_PACKET`. First fragments are
 processed normally; this implementation does not reassemble, so fragmented flows are
 partially tracked -- see "Known limitations".
+
+### Port-scan detection (`scan_detection`)
+
+New-connection attempts (TCP SYNs and UDP) are counted per source by distinct
+destination ports inside a sliding window. When the threshold is crossed the
+firewall emits a `PORT_SCAN_SUSPECTED` event (ECS `event.kind: alert`) and, if
+`block_seconds` is set, blocks that source's *new* connections for the configured
+duration with drop reason `SOURCE_BLOCKED` -- the block expires automatically and
+never affects the source's established flows. `scan_detection: false` disables the
+feature; defaults are a 10 s window, 20 distinct ports, alert-only (`block_seconds: 0`).
 
 ### SYN-flood protection (`limits`)
 

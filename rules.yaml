@@ -7,6 +7,13 @@ internal_networks:
   - 10.0.0.0/8
   - 172.16.0.0/12
   - 192.168.0.0/16
+# Port-scan detection: count distinct dst ports per source in a sliding window.
+# Emit PORT_SCAN_SUSPECTED and block the source temporarily (0 = alert only).
+scan_detection:
+  window_seconds: 10
+  distinct_ports: 20
+  block_seconds: 60
+
 # SYN-flood protection and table limits (0 = disabled).
 limits:
   max_flows: 65536                 # hard conntrack table size; oldest half-open evicted first

@@ -20,7 +20,8 @@ class RuleValidationError(ValueError):
     """Raised when a rules file or rule dict fails strict schema validation."""
 
 
-ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks", "tcp_loose", "limits"}
+ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks", "tcp_loose", "limits", "scan_detection"}
+ALLOWED_SCAN_KEYS = {"window_seconds", "distinct_ports", "block_seconds"}
 ALLOWED_LIMIT_KEYS = {"max_flows", "max_half_open_per_source", "max_half_open_global", "rate_limit"}
 ALLOWED_RATE_KEYS = {"rate", "burst"}
 ALLOWED_RULE_KEYS = {"priority", "direction", "protocol", "src", "source", "dst", "destination",
@@ -187,10 +188,51 @@ def _parse_limits(data) -> Limits:
     return out
 
 
+@dataclass
+class ScanConfig:
+    """Port-scan detection knobs (part 3)."""
+    window_seconds: float = 10.0
+    distinct_ports: int = 20
+    block_seconds: float = 0.0  # 0 = alert only, no blocking
+
+
+def _parse_scan(data):
+    """None -> defaults (alert-only), False -> disabled, dict -> validated."""
+    if data is None:
+        return ScanConfig()
+    if data is False:
+        return None
+    if data is True:
+        return ScanConfig()
+    if not isinstance(data, dict):
+        raise RuleValidationError(
+            f"scan_detection: must be a mapping or false, got {type(data).__name__}")
+    unknown = set(data) - ALLOWED_SCAN_KEYS
+    if unknown:
+        raise RuleValidationError(
+            f"scan_detection: unknown key(s): {', '.join(sorted(map(str, unknown)))} "
+            f"(allowed: {', '.join(sorted(ALLOWED_SCAN_KEYS))})")
+    out = ScanConfig()
+    if "window_seconds" in data:
+        value = _non_negative_number(data["window_seconds"], "scan_detection.window_seconds", integer=False)
+        if value <= 0:
+            raise RuleValidationError("scan_detection.window_seconds: must be > 0")
+        out.window_seconds = float(value)
+    if "distinct_ports" in data:
+        value = _non_negative_number(data["distinct_ports"], "scan_detection.distinct_ports", integer=True)
+        if value < 1:
+            raise RuleValidationError("scan_detection.distinct_ports: must be >= 1")
+        out.distinct_ports = int(value)
+    if "block_seconds" in data:
+        out.block_seconds = float(_non_negative_number(
+            data["block_seconds"], "scan_detection.block_seconds", integer=False))
+    return out
+
+
 class RuleEngine:
     def __init__(self, rules: Optional[Iterable[dict]] = None, default: str = "DROP",
                  internal_networks: Optional[Iterable[str]] = None, tcp_loose: bool = False,
-                 limits=None):
+                 limits=None, scan=None):
         default_u = str(default).upper()
         if default_u not in ALLOWED_ACTIONS:
             raise RuleValidationError(
@@ -205,6 +247,8 @@ class RuleEngine:
         self.tcp_loose = bool(tcp_loose)
         # SYN-flood / table / rate limits (part 3), validated at load time.
         self.limits = _parse_limits(limits)
+        # Port-scan detection (part 3): None disables it.
+        self.scan = _parse_scan(scan)
         # CIDRs treated as "inside" when deriving packet direction (bug 1.2).
         self.internal_networks = []
         for i, net in enumerate(internal_networks or []):
@@ -241,7 +285,7 @@ class RuleEngine:
             raise RuleValidationError(
                 f"{path}: tcp_loose must be a boolean, got {tcp_loose!r}")
         return cls(rules, data.get("default_policy", "DROP"), nets, tcp_loose,
-                   data.get("limits"))
+                   data.get("limits"), data.get("scan_detection"))
 
     @staticmethod
     def _port_match(rule_value, actual) -> bool:
