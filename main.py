@@ -33,16 +33,27 @@ def main(argv=None):
     parser.add_argument("--pcap", help="Read packets from a PCAP file in replay mode")
     parser.add_argument("--rules", default="rules.yaml")
     parser.add_argument("--queue", type=int, default=0, help="Linux NFQUEUE number")
+    parser.add_argument("--internal-net", action="append", metavar="CIDR", default=None,
+                        help="Override rules.yaml internal_networks (repeatable)")
+    parser.add_argument("--queue-direction", action="append", metavar="N=DIRECTION", default=None,
+                        help="Pin live-mode direction per queue, e.g. 0=INPUT 1=OUTPUT 2=FORWARD (repeatable)")
     parser.add_argument("--events", default="firewall_events.json")
     parser.add_argument("--dashboard", action="store_true", help="Show conntrack dashboard (also during live mode)")
     parser.add_argument("--once", action="store_true", help="Render dashboard once")
     args=parser.parse_args(argv)
-    firewall=PacketInterceptor(RuleEngine.from_file(args.rules), event_path=args.events)
+    queue_directions = {}
+    for item in args.queue_direction or []:
+        q, _, direction = item.partition("=")
+        if not direction or not q.isdigit():
+            parser.error(f"--queue-direction expects N=DIRECTION, got {item!r}")
+        queue_directions[int(q)] = direction.upper()
+    firewall=PacketInterceptor(RuleEngine.from_file(args.rules), event_path=args.events,
+                               internal_networks=args.internal_net)
     if args.mode == "live":
         if args.dashboard:
             from threading import Thread
             Thread(target=render_dashboard, args=(firewall,), daemon=True).start()
-        firewall.run_live(args.queue); return 0
+        firewall.run_live(args.queue, queue_directions=queue_directions); return 0
     if args.mode == "dashboard": render_dashboard(firewall, once=args.once); return 0
     if args.pcap:
         results=firewall.replay_pcap(args.pcap)

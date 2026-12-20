@@ -1,5 +1,6 @@
 """Packet normalization, deterministic replay, and optional Linux NFQUEUE adapter."""
 from __future__ import annotations
+import ipaddress
 import json, time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -8,18 +9,47 @@ from .conntrack import ConntrackTable
 from .tcp_fsm import ACK, FIN, SYN, inspect_tcp, correlate_datagram
 
 class PacketInterceptor:
-    def __init__(self, rules, table=None, event_path="firewall_events.json", clock=time.monotonic):
+    def __init__(self, rules, table=None, event_path="firewall_events.json", clock=time.monotonic,
+                 internal_networks=None):
         self.rules = rules; self.table = table or ConntrackTable(clock=clock); self.clock = clock
         self.event_path = Path(event_path); self.events = []
         self.replay_stats = {"packets": 0, "inspected": 0, "non_ip": 0}
+        # Direction source: explicit constructor arg (--internal-net) wins over rules.yaml.
+        nets = internal_networks if internal_networks is not None else getattr(rules, "internal_networks", None)
+        self.internal_networks = [ipaddress.ip_network(str(n), strict=False) for n in (nets or [])]
 
-    @staticmethod
-    def normalize(packet) -> Dict[str, Any]:
+    def _is_internal(self, ip: Optional[str]) -> bool:
+        if not ip:
+            return False
+        try:
+            addr = ipaddress.ip_address(str(ip))
+        except ValueError:
+            return False
+        return any(addr in net for net in self.internal_networks)
+
+    def _classify_direction(self, src: Optional[str], dst: Optional[str]) -> str:
+        """internal->external OUTBOUND, external->internal INBOUND,
+        internal->internal INTERNAL, external->external EXTERNAL.
+        Without configured networks this keeps the legacy INBOUND default."""
+        if not self.internal_networks or src is None or dst is None:
+            return "INBOUND"
+        src_in, dst_in = self._is_internal(src), self._is_internal(dst)
+        if src_in and dst_in:
+            return "INTERNAL"
+        if src_in:
+            return "OUTBOUND"
+        if dst_in:
+            return "INBOUND"
+        return "EXTERNAL"
+
+    def normalize(self, packet, direction: Optional[str] = None) -> Dict[str, Any]:
         if isinstance(packet, dict):
             out = dict(packet)
             out.setdefault("protocol", "TCP"); out["protocol"] = str(out["protocol"]).upper()
             out.setdefault("src_port", 0); out.setdefault("dst_port", 0); out.setdefault("payload_len", 0)
-            out.setdefault("direction", "INBOUND"); out.setdefault("interface", "")
+            if not out.get("direction"):
+                out["direction"] = self._classify_direction(out.get("src_ip"), out.get("dst_ip"))
+            out.setdefault("interface", "")
             out.setdefault("flags", 0); out.setdefault("seq", 0); out.setdefault("ack", 0); out.setdefault("window", 65535)
             return out
         from scapy.layers.inet import IP, TCP, UDP, ICMP
@@ -27,7 +57,8 @@ class PacketInterceptor:
         from scapy.packet import Raw
         ip = packet[IP] if IP in packet else packet[IPv6] if IPv6 in packet else None
         if ip is None: raise ValueError("packet has no IPv4/IPv6 header")
-        p = {"src_ip": ip.src, "dst_ip": ip.dst, "payload_len": len(bytes(packet.payload)), "direction": "INBOUND", "interface": ""}
+        p = {"src_ip": ip.src, "dst_ip": ip.dst, "payload_len": len(bytes(packet.payload)),
+             "direction": self._classify_direction(ip.src, ip.dst), "interface": ""}
         if TCP in packet:
             t = packet[TCP]; p.update(protocol="TCP", src_port=t.sport, dst_port=t.dport, flags=int(t.flags), seq=t.seq, ack=t.ack, window=t.window, payload_len=len(bytes(t.payload)))
         elif UDP in packet:
@@ -40,18 +71,22 @@ class PacketInterceptor:
         else: raise ValueError("unsupported IP protocol")
         return p
 
-    def inspect(self, packet) -> Dict[str, Any]:
+    def inspect(self, packet, direction: Optional[str] = None) -> Dict[str, Any]:
         # Keep lookup, validation, FSM transition, and table insertion atomic per firewall.
         with self.table.transaction():
-            return self._inspect(packet)
+            return self._inspect(packet, direction)
 
-    def _inspect(self, packet) -> Dict[str, Any]:
+    def _inspect(self, packet, direction: Optional[str] = None) -> Dict[str, Any]:
         try:
             p = self.normalize(packet)
         except Exception:
             p = {"protocol": "UNKNOWN", "src_ip": None, "dst_ip": None}
             self._log_drop(p, "INVALID", "MALFORMED_PACKET")
             return {"verdict": "DROP", "reason": "MALFORMED_PACKET", "state": "INVALID", "connection_state": "INVALID", "packet": p}
+        if direction:
+            # Live mode: the NFQUEUE the packet arrived on can pin its direction
+            # (e.g. queue 0 = INPUT, queue 1 = OUTPUT, queue 2 = FORWARD).
+            p["direction"] = str(direction).upper()
         proto = p["protocol"]; now = self.clock()
         sport, dport = int(p.get("src_port", 0)), int(p.get("dst_port", 0))
         # ICMP's echo identifier is its conntrack discriminator (pseudo-port).
@@ -160,7 +195,7 @@ class PacketInterceptor:
                 results.append(self.inspect(ip_packet))
         return results
 
-    def run_live(self, queue_num=0):
+    def run_live(self, queue_num=0, queue_directions=None):
         try: from netfilterqueue import NetfilterQueue
         except ImportError as exc: raise RuntimeError("Live mode requires NetfilterQueue and Linux NFQUEUE support") from exc
         queue=NetfilterQueue()
@@ -169,7 +204,8 @@ class PacketInterceptor:
                 from scapy.all import IP, IPv6
                 raw=nfpacket.get_payload()
                 pkt=IPv6(raw) if raw and raw[0] >> 4 == 6 else IP(raw)
-                verdict=self.inspect(pkt)["verdict"]
+                direction=(queue_directions or {}).get(queue_num)
+                verdict=self.inspect(pkt, direction=direction)["verdict"]
                 nfpacket.accept() if verdict == "ACCEPT" else nfpacket.drop()
             except Exception:
                 self._log_drop({"protocol":"UNKNOWN"}, "INVALID", "MALFORMED_PACKET")

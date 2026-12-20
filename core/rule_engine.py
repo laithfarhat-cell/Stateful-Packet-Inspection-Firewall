@@ -6,14 +6,19 @@ from typing import Any, Dict, Iterable, Optional
 import yaml
 
 class RuleEngine:
-    def __init__(self, rules: Optional[Iterable[dict]] = None, default: str = "DROP"):
+    def __init__(self, rules: Optional[Iterable[dict]] = None, default: str = "DROP",
+                 internal_networks: Optional[Iterable[str]] = None):
         self.default = default.upper()
         self.rules = sorted(list(rules or []), key=lambda r: int(r.get("priority", 1000)))
+        # CIDRs treated as "inside" when deriving packet direction (bug 1.2).
+        self.internal_networks = [ipaddress.ip_network(str(n), strict=False)
+                                  for n in (internal_networks or [])]
 
     @classmethod
     def from_file(cls, path):
         data = yaml.safe_load(Path(path).read_text()) or {}
-        return cls(data.get("rules", []), data.get("default_policy", "DROP"))
+        return cls(data.get("rules", []), data.get("default_policy", "DROP"),
+                   data.get("internal_networks"))
 
     @staticmethod
     def _port_match(rule_value, actual):

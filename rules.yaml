@@ -1,4 +1,12 @@
 default_policy: DROP
+# Networks considered "inside" the firewall. Packet direction is derived from these:
+#   internal -> external = OUTBOUND, external -> internal = INBOUND,
+#   internal -> internal = INTERNAL,  external -> external = EXTERNAL
+# Override on the command line with --internal-net CIDR (repeatable).
+internal_networks:
+  - 10.0.0.0/8
+  - 172.16.0.0/12
+  - 192.168.0.0/16
 rules:
   - priority: 10
     direction: INBOUND
