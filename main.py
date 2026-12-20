@@ -38,6 +38,8 @@ def main(argv=None):
     parser.add_argument("--queue-direction", action="append", metavar="N=DIRECTION", default=None,
                         help="Pin live-mode direction per queue, e.g. 0=INPUT 1=OUTPUT 2=FORWARD (repeatable)")
     parser.add_argument("--events", default="firewall_events.json")
+    parser.add_argument("--tcp-loose", action="store_true",
+                        help="Adopt mid-stream TCP flows (nf_conntrack_tcp_loose semantics)")
     parser.add_argument("--dashboard", action="store_true", help="Show conntrack dashboard (also during live mode)")
     parser.add_argument("--once", action="store_true", help="Render dashboard once")
     args=parser.parse_args(argv)
@@ -48,7 +50,8 @@ def main(argv=None):
             parser.error(f"--queue-direction expects N=DIRECTION, got {item!r}")
         queue_directions[int(q)] = direction.upper()
     firewall=PacketInterceptor(RuleEngine.from_file(args.rules), event_path=args.events,
-                               internal_networks=args.internal_net)
+                               internal_networks=args.internal_net,
+                               tcp_loose=True if args.tcp_loose else None)
     if args.mode == "live":
         if args.dashboard:
             from threading import Thread

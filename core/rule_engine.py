@@ -19,7 +19,7 @@ class RuleValidationError(ValueError):
     """Raised when a rules file or rule dict fails strict schema validation."""
 
 
-ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks"}
+ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks", "tcp_loose"}
 ALLOWED_RULE_KEYS = {"priority", "direction", "protocol", "src", "source", "dst", "destination",
                      "src_port", "dst_port", "state", "interface", "action"}
 ALLOWED_PROTOCOLS = {"TCP", "UDP", "ICMP", "ICMPV6", "ANY"}
@@ -134,7 +134,7 @@ def _validate_rule(rule: Any, index: int) -> None:
 
 class RuleEngine:
     def __init__(self, rules: Optional[Iterable[dict]] = None, default: str = "DROP",
-                 internal_networks: Optional[Iterable[str]] = None):
+                 internal_networks: Optional[Iterable[str]] = None, tcp_loose: bool = False):
         default_u = str(default).upper()
         if default_u not in ALLOWED_ACTIONS:
             raise RuleValidationError(
@@ -145,6 +145,8 @@ class RuleEngine:
         for i, rule in enumerate(rules):
             _validate_rule(rule, i)
         self.rules = sorted(rules, key=lambda r: int(r.get("priority", 1000)))
+        # Mid-stream TCP pickup (nf_conntrack_tcp_loose), off by default (part 2.3).
+        self.tcp_loose = bool(tcp_loose)
         # CIDRs treated as "inside" when deriving packet direction (bug 1.2).
         self.internal_networks = []
         for i, net in enumerate(internal_networks or []):
@@ -176,7 +178,11 @@ class RuleEngine:
         nets = data.get("internal_networks") or []
         if not isinstance(nets, list):
             raise RuleValidationError(f"{path}: 'internal_networks' must be a list of CIDRs")
-        return cls(rules, data.get("default_policy", "DROP"), nets)
+        tcp_loose = data.get("tcp_loose", False)
+        if not isinstance(tcp_loose, bool):
+            raise RuleValidationError(
+                f"{path}: tcp_loose must be a boolean, got {tcp_loose!r}")
+        return cls(rules, data.get("default_policy", "DROP"), nets, tcp_loose)
 
     @staticmethod
     def _port_match(rule_value, actual) -> bool:

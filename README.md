@@ -30,9 +30,10 @@ python main.py [--mode replay|live|dashboard] [--pcap FILE]
 * `--mode replay` with no PCAP executes a built-in TCP handshake/data/FIN, three half-open SYN samples, and anomaly showcase. The SYN burst illustrates conntrack allocation; this reference implementation does not claim SYN-flood rate limiting or SYN-proxy protection. `--pcap capture.pcap` replays packets in capture order and prints one verdict per packet. Ethernet, Linux SLL/SLL2 and raw-IPv4/IPv6 captures are decoded; non-IP packets (ARP etc.) are printed as `SKIP NON_IP` and counted in `replay_stats`, never as `MALFORMED_PACKET`.
 * `--mode live` binds the configured NFQUEUE queue number and sends NFQUEUE accept/drop verdicts. Add host firewall rules only after reviewing the script and testing recovery access.
 * `--internal-net CIDR` (repeatable) overrides the `internal_networks` list from `rules.yaml`.
+* `--tcp-loose` enables mid-stream pickup of in-flight TCP flows (see Policy below).
 * `--queue-direction N=DIRECTION` (repeatable) pins the direction of packets arriving on live-mode queue `N`, e.g. `--queue-direction 0=INPUT --queue-direction 2=FORWARD` to match the chains used by `scripts/setup_iptables.sh`.
 * `--mode dashboard` prints an updating Rich conntrack view; `--once` renders a snapshot. `--dashboard` can show a snapshot after replay.
-* Dropped packets are appended as one JSON object per line to `firewall_events.json` (or `--events`). Reasons include `INVALID_FLAGS`, `OUT_OF_STATE`, `SEQ_OUT_OF_WINDOW`, and `POLICY_DEFAULT_DENY`.
+* Dropped packets are appended as one JSON object per line to `firewall_events.json` (or `--events`). Reasons include `INVALID_FLAGS`, `OUT_OF_STATE`, `SEQ_OUT_OF_WINDOW`, `POLICY_DEFAULT_DENY`, `FRAGMENT_UNSUPPORTED`, and `MALFORMED_PACKET`. ICMP drop events log `icmp_type`, `icmp_code` and `icmp_id` instead of null ports.
 
 ## Policy
 
@@ -63,6 +64,32 @@ Packet direction is derived from the top-level `internal_networks` CIDR list:
 | external → external | `EXTERNAL` |
 
 `--internal-net CIDR` (repeatable) overrides the list from `rules.yaml`. In live mode, `--queue-direction N=DIRECTION` pins the direction per NFQUEUE (e.g. `0=INPUT`, `1=OUTPUT`, `2=FORWARD`), which takes precedence over CIDR derivation. Synthetic dict packets may still set `direction` explicitly; when omitted it is derived the same way. With no networks configured the legacy `INBOUND` default applies.
+
+### Mid-stream pickup (`tcp_loose`)
+
+By default a flow that started before the firewall is rejected as `OUT_OF_STATE`.
+Set `tcp_loose: true` in `rules.yaml` (or pass `--tcp-loose`) to adopt in-flight TCP
+segments that carry the ACK flag as `ESTABLISHED`, like Linux
+`nf_conntrack_tcp_loose=1`. This is convenient when starting the firewall on a busy
+host, but it means an ACK probe can create state -- keep it off unless you need it.
+Illegal flag combinations (NULL/XMAS), bare SYNs and RSTs are still rejected, and new
+SYNs still go through normal policy.
+
+### RELATED: ICMP errors
+
+ICMP destination-unreachable / time-exceeded / parameter-problem messages (and
+ICMPv6 equivalents including packet-too-big) whose quoted inner 5-tuple matches an
+existing flow are accepted with `connection_state: RELATED` -- this is what keeps
+path-MTU discovery working. ICMP errors that do not quote a tracked flow are
+evaluated against policy as `NEW` and are usually denied by the default policy.
+Rules may use `state: RELATED`.
+
+### Fragments
+
+Non-first IP fragments (no transport header) are dropped with the explicit reason
+`FRAGMENT_UNSUPPORTED`, never silently as `MALFORMED_PACKET`. First fragments are
+processed normally; this implementation does not reassemble, so fragmented flows are
+partially tracked -- see "Known limitations".
 
 ### Strict validation
 

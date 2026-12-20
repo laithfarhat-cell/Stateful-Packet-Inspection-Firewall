@@ -6,14 +6,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 from .conntrack import ConntrackTable
-from .tcp_fsm import ACK, FIN, SYN, inspect_tcp, correlate_datagram
+from .tcp_fsm import ACK, FIN, RST, SYN, inspect_tcp, correlate_datagram
+
+# ICMP error types that quote an original datagram (part 2.4): destination
+# unreachable, source quench, time exceeded, parameter problem; ICMPv6 adds
+# packet-too-big (PMTUD).
+ICMP_ERROR_TYPES = {"ICMP": (3, 4, 11, 12), "ICMPV6": (1, 2, 3, 4)}
 
 class PacketInterceptor:
     def __init__(self, rules, table=None, event_path="firewall_events.json", clock=time.monotonic,
-                 internal_networks=None):
+                 internal_networks=None, tcp_loose=None):
         self.rules = rules; self.table = table or ConntrackTable(clock=clock); self.clock = clock
         self.event_path = Path(event_path); self.events = []
         self.replay_stats = {"packets": 0, "inspected": 0, "non_ip": 0}
+        # Mid-stream pickup (part 2.3): constructor arg overrides rules.yaml.
+        self.tcp_loose = bool(tcp_loose) if tcp_loose is not None \
+            else bool(getattr(rules, "tcp_loose", False))
         # Direction source: explicit constructor arg (--internal-net) wins over rules.yaml.
         nets = internal_networks if internal_networks is not None else getattr(rules, "internal_networks", None)
         self.internal_networks = [ipaddress.ip_network(str(n), strict=False) for n in (nets or [])]
@@ -54,13 +62,51 @@ class PacketInterceptor:
             out.setdefault("wscale", None)
             return out
         from scapy.layers.inet import IP, TCP, UDP, ICMP
-        from scapy.layers.inet6 import IPv6, ICMPv6EchoRequest, ICMPv6EchoReply
-        from scapy.packet import Raw
+        from scapy.layers.inet6 import (IPv6, IPv6ExtHdrFragment, ICMPv6EchoRequest,
+                                        ICMPv6EchoReply, ICMPv6DestUnreach,
+                                        ICMPv6PacketTooBig, ICMPv6TimeExceeded,
+                                        ICMPv6ParamProblem)
+        icmpv6_errors = (ICMPv6DestUnreach, ICMPv6PacketTooBig,
+                         ICMPv6TimeExceeded, ICMPv6ParamProblem)
         ip = packet[IP] if IP in packet else packet[IPv6] if IPv6 in packet else None
         if ip is None: raise ValueError("packet has no IPv4/IPv6 header")
         p = {"src_ip": ip.src, "dst_ip": ip.dst, "payload_len": len(bytes(packet.payload)),
              "direction": self._classify_direction(ip.src, ip.dst), "interface": ""}
-        if TCP in packet:
+        # Non-first IP fragments carry no transport header (part 2.6): flag them for an
+        # explicit FRAGMENT_UNSUPPORTED drop instead of the MALFORMED fallthrough.
+        frag_offset = None
+        if IP in packet:
+            frag_offset = int(packet[IP].frag)
+        elif IPv6ExtHdrFragment in packet:
+            frag_offset = int(packet[IPv6ExtHdrFragment].offset)
+        if frag_offset:
+            nh = packet[IP].proto if IP in packet else packet[IPv6].nh
+            p["protocol"] = {6: "TCP", 17: "UDP", 1: "ICMP", 58: "ICMPV6"}.get(int(nh), "IP")
+            p["non_first_fragment"] = True
+            p["frag_offset"] = frag_offset
+            return p
+        # ICMP comes first: scapy's haslayer() is recursive, and ICMP errors quote
+        # an inner IP/transport header that would otherwise match TCP/UDP first.
+        if ICMP in packet:
+            i = packet[ICMP]
+            p.update(protocol="ICMP", icmp_type=i.type, icmp_code=getattr(i, "code", 0),
+                     icmp_id=getattr(i, "id", None), icmp_seq=getattr(i, "seq", None))
+            if i.type in ICMP_ERROR_TYPES["ICMP"]:
+                self._extract_quoted(i.payload, p)
+        elif ICMPv6EchoRequest in packet or ICMPv6EchoReply in packet:
+            i = packet[ICMPv6EchoRequest] if ICMPv6EchoRequest in packet else packet[ICMPv6EchoReply]
+            p.update(protocol="ICMPV6", icmp_type=i.type, icmp_code=getattr(i, "code", 0),
+                     icmp_id=i.id, icmp_seq=i.seq)
+        elif any(cls in packet for cls in icmpv6_errors):
+            i = packet[ICMPv6DestUnreach] if ICMPv6DestUnreach in packet else \
+                packet[ICMPv6PacketTooBig] if ICMPv6PacketTooBig in packet else \
+                packet[ICMPv6TimeExceeded] if ICMPv6TimeExceeded in packet else \
+                packet[ICMPv6ParamProblem]
+            p.update(protocol="ICMPV6", icmp_type=i.type, icmp_code=getattr(i, "code", 0),
+                     icmp_id=None, icmp_seq=None)
+            if i.type in ICMP_ERROR_TYPES["ICMPV6"]:
+                self._extract_quoted(i.payload, p)
+        elif TCP in packet:
             t = packet[TCP]
             wscale = None
             for opt in (t.options or []):
@@ -69,13 +115,34 @@ class PacketInterceptor:
             p.update(protocol="TCP", src_port=t.sport, dst_port=t.dport, flags=int(t.flags), seq=t.seq, ack=t.ack, window=t.window, payload_len=len(bytes(t.payload)), wscale=wscale)
         elif UDP in packet:
             u=packet[UDP]; p.update(protocol="UDP", src_port=u.sport, dst_port=u.dport, payload_len=len(bytes(u.payload)))
-        elif ICMP in packet:
-            i=packet[ICMP]; p.update(protocol="ICMP", icmp_type=i.type, icmp_id=getattr(i, "id", None), icmp_seq=getattr(i, "seq", None))
-        elif ICMPv6EchoRequest in packet or ICMPv6EchoReply in packet:
-            i = packet[ICMPv6EchoRequest] if ICMPv6EchoRequest in packet else packet[ICMPv6EchoReply]
-            p.update(protocol="ICMPV6", icmp_type=i.type, icmp_id=i.id, icmp_seq=i.seq)
         else: raise ValueError("unsupported IP protocol")
         return p
+
+    @staticmethod
+    def _extract_quoted(inner, p):
+        """Pull the quoted original datagram out of an ICMP error payload (part 2.4).
+
+        Dissected quoted packets use scapy's IPerror/UDPerror/TCPerror subclasses,
+        and haslayer() matches classes exactly, so isinstance() is used throughout.
+        """
+        from scapy.layers.inet import IP, TCP, UDP, ICMP
+        from scapy.layers.inet6 import IPv6
+        if isinstance(inner, (IP, IPv6)):
+            qip = inner
+        elif IP in inner or IPv6 in inner:
+            qip = inner[IP] if IP in inner else inner[IPv6]
+        else:
+            return
+        p["inner_src_ip"], p["inner_dst_ip"] = qip.src, qip.dst
+        payload = qip.payload
+        if isinstance(payload, TCP):
+            p.update(inner_protocol="TCP", inner_sport=payload.sport, inner_dport=payload.dport)
+        elif isinstance(payload, UDP):
+            p.update(inner_protocol="UDP", inner_sport=payload.sport, inner_dport=payload.dport)
+        elif isinstance(payload, ICMP):
+            p.update(inner_protocol="ICMP", inner_sport=0, inner_dport=0)
+        else:
+            p.update(inner_protocol="IP", inner_sport=0, inner_dport=0)
 
     def inspect(self, packet, direction: Optional[str] = None) -> Dict[str, Any]:
         # Keep lookup, validation, FSM transition, and table insertion atomic per firewall.
@@ -93,12 +160,46 @@ class PacketInterceptor:
             # Live mode: the NFQUEUE the packet arrived on can pin its direction
             # (e.g. queue 0 = INPUT, queue 1 = OUTPUT, queue 2 = FORWARD).
             p["direction"] = str(direction).upper()
+        if p.get("non_first_fragment"):
+            # Never silently drop fragments as malformed (part 2.6).
+            self._log_drop(p, p.get("protocol", "IP"), "FRAGMENT_UNSUPPORTED")
+            return {"verdict": "DROP", "reason": "FRAGMENT_UNSUPPORTED", "state": "INVALID",
+                    "connection_state": "INVALID", "packet": p}
         proto = p["protocol"]; now = self.clock()
+        # ICMP errors quoting a tracked flow are RELATED (part 2.4): accepting them
+        # keeps path-MTU discovery working; unquoted errors fall through to policy.
+        if proto in ICMP_ERROR_TYPES and p.get("icmp_type") in ICMP_ERROR_TYPES[proto]:
+            related = None
+            if p.get("inner_src_ip"):
+                related = self.table.lookup(
+                    p["inner_src_ip"], p["inner_dst_ip"],
+                    int(p.get("inner_sport") or 0), int(p.get("inner_dport") or 0),
+                    str(p.get("inner_protocol") or "TCP").upper())
+            if related is not None:
+                related.last_seen = now
+                return {"verdict": "ACCEPT", "reason": "", "state": "RELATED",
+                        "connection_state": "RELATED", "packet": p}
+            # No matching flow: let policy decide (state NEW); never install a flow
+            # for an error message itself.
+            action = self.rules.evaluate(p, "NEW")
+            reason = "" if action == "ACCEPT" else "POLICY_DEFAULT_DENY"
+            if action != "ACCEPT":
+                self._log_drop(p, "NEW", reason)
+            return {"verdict": action, "reason": reason, "state": "NEW",
+                    "connection_state": "NEW", "packet": p}
         sport, dport = int(p.get("src_port", 0)), int(p.get("dst_port", 0))
         # ICMP's echo identifier is its conntrack discriminator (pseudo-port).
         if proto in ("ICMP", "ICMPV6"):
             sport = dport = int(p.get("icmp_id") or 0)
         flow = self.table.lookup(p["src_ip"], p["dst_ip"], sport, dport, proto)
+        if flow is None and proto == "TCP" and self.tcp_loose:
+            # Mid-stream pickup (part 2.3, nf_conntrack_tcp_loose semantics):
+            # adopt an in-flight segment as ESTABLISHED. SYN/RST are not adopted.
+            pickup_flags = int(p.get("flags", 0) or 0)
+            if pickup_flags & ACK and not pickup_flags & (SYN | RST):
+                flow = self.table.create(p["src_ip"], p["dst_ip"], sport, dport, "TCP",
+                                         state="ESTABLISHED")
+                flow.directions[True].state = flow.directions[False].state = "ESTABLISHED"
         forward = flow is None or flow.direction((str(p["src_ip"]), sport)) is True
         if proto == "TCP":
             result = inspect_tcp(flow, forward, int(p["flags"]), int(p["seq"]), int(p["ack"]), int(p["window"]), int(p["payload_len"]), now, wscale=p.get("wscale"))
@@ -135,8 +236,13 @@ class PacketInterceptor:
 
     def _log_drop(self, p, state, reason):
         event={"timestamp": datetime.now(timezone.utc).isoformat(), "event":"packet_drop", "reason":reason,
-               "state":state, "src_ip":p.get("src_ip"), "dst_ip":p.get("dst_ip"), "src_port":p.get("src_port"),
-               "dst_port":p.get("dst_port"), "protocol":p.get("protocol")}
+               "state":state, "src_ip":p.get("src_ip"), "dst_ip":p.get("dst_ip"), "protocol":p.get("protocol")}
+        if p.get("protocol") in ("ICMP", "ICMPV6"):
+            # ICMP has no ports: log its conntrack discriminator instead of nulls (2.5).
+            event["icmp_type"]=p.get("icmp_type"); event["icmp_code"]=p.get("icmp_code")
+            event["icmp_id"]=p.get("icmp_id")
+        else:
+            event["src_port"]=p.get("src_port"); event["dst_port"]=p.get("dst_port")
         self.events.append(event)
         self.event_path.parent.mkdir(parents=True, exist_ok=True)
         with self.event_path.open("a") as f: f.write(json.dumps(event, sort_keys=True)+"\n")
