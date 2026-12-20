@@ -20,11 +20,14 @@ REPO = Path(__file__).resolve().parents[1]
 
 def test_disabled_returns_disabled(monkeypatch):
     def boom(*a, **k): raise AssertionError("os must not be touched when disabled")
-    monkeypatch.setattr(os, "geteuid", boom)
+    # raising=False: Windows has no os.geteuid at all; the point of the test
+    # is that the disabled path never calls it.
+    monkeypatch.setattr(os, "geteuid", boom, raising=False)
     assert drop_privileges(enabled=False) == "disabled"
     assert drop_privileges(user=None) == "disabled"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX privilege APIs")
 def test_non_root_is_a_noop(monkeypatch):
     calls = []
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
@@ -33,6 +36,7 @@ def test_non_root_is_a_noop(monkeypatch):
     assert calls == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX privilege APIs (setuid/pwd)")
 def test_root_path_drops_in_order(monkeypatch):
     state = {"euid": 0}
     calls = []
@@ -51,6 +55,7 @@ def test_root_path_drops_in_order(monkeypatch):
     assert state["euid"] == 65534
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX privilege APIs (pwd)")
 def test_unknown_user_raises(monkeypatch):
     import pwd as pwd_module
     monkeypatch.setattr(os, "geteuid", lambda: 0)
