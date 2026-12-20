@@ -91,6 +91,20 @@ Non-first IP fragments (no transport header) are dropped with the explicit reaso
 processed normally; this implementation does not reassemble, so fragmented flows are
 partially tracked -- see "Known limitations".
 
+### SYN-flood protection (`limits`)
+
+The top-level `limits` section controls admission of NEW connections:
+
+* `max_flows` -- hard conntrack table size. When full, the oldest half-open
+  (unfinished handshake) flow is evicted to admit the new SYN; if no half-open flow
+  exists the packet is dropped with `TABLE_FULL`.
+* `max_half_open_per_source` / `max_half_open_global` -- cap unfinished handshakes;
+  excess SYNs are dropped with `HALF_OPEN_LIMIT`. Completing a handshake frees its slot.
+* `limits.rate_limit.rate`/`burst` -- optional per-source token bucket for NEW
+  connections (TCP SYNs, UDP/ICMP flows); excess is dropped with `RATE_LIMITED`.
+  A value of `0` disables a limit; the shipped defaults are table size 65536,
+  128 half-open per source, 4096 half-open globally, rate limiting off.
+
 ### Strict validation
 
 The rules file is validated at load time. Unknown keys (top level or per rule), invalid

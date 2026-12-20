@@ -7,6 +7,15 @@ internal_networks:
   - 10.0.0.0/8
   - 172.16.0.0/12
   - 192.168.0.0/16
+# SYN-flood protection and table limits (0 = disabled).
+limits:
+  max_flows: 65536                 # hard conntrack table size; oldest half-open evicted first
+  max_half_open_per_source: 128    # unfinished handshakes per source IP
+  max_half_open_global: 4096       # unfinished handshakes overall
+  # Optional per-source token bucket for NEW connections:
+  # rate_limit:
+  #   rate: 20                     # NEW connections/second/source
+  #   burst: 40
 rules:
   - priority: 10
     direction: INBOUND

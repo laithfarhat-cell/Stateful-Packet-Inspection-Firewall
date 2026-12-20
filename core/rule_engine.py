@@ -10,6 +10,7 @@ actions/protocols/states/directions raise RuleValidationError naming the rule in
 """
 from __future__ import annotations
 import ipaddress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 import yaml
@@ -19,7 +20,9 @@ class RuleValidationError(ValueError):
     """Raised when a rules file or rule dict fails strict schema validation."""
 
 
-ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks", "tcp_loose"}
+ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks", "tcp_loose", "limits"}
+ALLOWED_LIMIT_KEYS = {"max_flows", "max_half_open_per_source", "max_half_open_global", "rate_limit"}
+ALLOWED_RATE_KEYS = {"rate", "burst"}
 ALLOWED_RULE_KEYS = {"priority", "direction", "protocol", "src", "source", "dst", "destination",
                      "src_port", "dst_port", "state", "interface", "action"}
 ALLOWED_PROTOCOLS = {"TCP", "UDP", "ICMP", "ICMPV6", "ANY"}
@@ -132,9 +135,62 @@ def _validate_rule(rule: Any, index: int) -> None:
         raise RuleValidationError(f"{where}.interface: must be a string, got {rule['interface']!r}")
 
 
+@dataclass
+class Limits:
+    """SYN-flood / table / rate-limit knobs (part 3). 0 disables a limit."""
+    max_flows: int = 65536
+    max_half_open_per_source: int = 128
+    max_half_open_global: int = 4096
+    rate: float = 0.0    # NEW connections/sec per source (token bucket), 0 = off
+    burst: float = 0.0
+
+
+def _non_negative_number(value, where: str, integer: bool) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise RuleValidationError(f"{where}: must be a number, got {value!r}")
+    if integer and not isinstance(value, int):
+        raise RuleValidationError(f"{where}: must be an integer, got {value!r}")
+    if value < 0:
+        raise RuleValidationError(f"{where}: must be >= 0, got {value!r}")
+    return value
+
+
+def _parse_limits(data) -> Limits:
+    if data is None:
+        return Limits()
+    if isinstance(data, Limits):
+        return data
+    if not isinstance(data, dict):
+        raise RuleValidationError(f"limits: must be a mapping, got {type(data).__name__}")
+    unknown = set(data) - ALLOWED_LIMIT_KEYS
+    if unknown:
+        raise RuleValidationError(
+            f"limits: unknown key(s): {', '.join(sorted(map(str, unknown)))} "
+            f"(allowed: {', '.join(sorted(ALLOWED_LIMIT_KEYS))})")
+    out = Limits()
+    for key in ("max_flows", "max_half_open_per_source", "max_half_open_global"):
+        if key in data:
+            setattr(out, key, int(_non_negative_number(data[key], f"limits.{key}", integer=True)))
+    rate_limit = data.get("rate_limit")
+    if rate_limit is not None:
+        if not isinstance(rate_limit, dict):
+            raise RuleValidationError("limits.rate_limit: must be a mapping of rate/burst")
+        unknown = set(rate_limit) - ALLOWED_RATE_KEYS
+        if unknown:
+            raise RuleValidationError(
+                f"limits.rate_limit: unknown key(s): {', '.join(sorted(map(str, unknown)))} "
+                f"(allowed: {', '.join(sorted(ALLOWED_RATE_KEYS))})")
+        out.rate = float(_non_negative_number(rate_limit.get("rate", 0), "limits.rate_limit.rate", integer=False))
+        out.burst = float(_non_negative_number(rate_limit.get("burst", 0), "limits.rate_limit.burst", integer=False))
+        if out.rate > 0 and out.burst < 1:
+            raise RuleValidationError("limits.rate_limit.burst: must be >= 1 when rate > 0")
+    return out
+
+
 class RuleEngine:
     def __init__(self, rules: Optional[Iterable[dict]] = None, default: str = "DROP",
-                 internal_networks: Optional[Iterable[str]] = None, tcp_loose: bool = False):
+                 internal_networks: Optional[Iterable[str]] = None, tcp_loose: bool = False,
+                 limits=None):
         default_u = str(default).upper()
         if default_u not in ALLOWED_ACTIONS:
             raise RuleValidationError(
@@ -147,6 +203,8 @@ class RuleEngine:
         self.rules = sorted(rules, key=lambda r: int(r.get("priority", 1000)))
         # Mid-stream TCP pickup (nf_conntrack_tcp_loose), off by default (part 2.3).
         self.tcp_loose = bool(tcp_loose)
+        # SYN-flood / table / rate limits (part 3), validated at load time.
+        self.limits = _parse_limits(limits)
         # CIDRs treated as "inside" when deriving packet direction (bug 1.2).
         self.internal_networks = []
         for i, net in enumerate(internal_networks or []):
@@ -182,7 +240,8 @@ class RuleEngine:
         if not isinstance(tcp_loose, bool):
             raise RuleValidationError(
                 f"{path}: tcp_loose must be a boolean, got {tcp_loose!r}")
-        return cls(rules, data.get("default_policy", "DROP"), nets, tcp_loose)
+        return cls(rules, data.get("default_policy", "DROP"), nets, tcp_loose,
+                   data.get("limits"))
 
     @staticmethod
     def _port_match(rule_value, actual) -> bool:

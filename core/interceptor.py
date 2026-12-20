@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 from .conntrack import ConntrackTable
+from .rule_engine import Limits
 from .tcp_fsm import ACK, FIN, RST, SYN, inspect_tcp, correlate_datagram
 
 # ICMP error types that quote an original datagram (part 2.4): destination
@@ -22,6 +23,11 @@ class PacketInterceptor:
         # Mid-stream pickup (part 2.3): constructor arg overrides rules.yaml.
         self.tcp_loose = bool(tcp_loose) if tcp_loose is not None \
             else bool(getattr(rules, "tcp_loose", False))
+        # SYN-flood / table / rate limits (part 3), applied from the rules engine.
+        self.limits = getattr(rules, "limits", None) or Limits()
+        if self.limits.max_flows > 0:
+            self.table.max_flows = self.limits.max_flows
+        self._rate_buckets: Dict[str, Any] = {}
         # Direction source: explicit constructor arg (--internal-net) wins over rules.yaml.
         nets = internal_networks if internal_networks is not None else getattr(rules, "internal_networks", None)
         self.internal_networks = [ipaddress.ip_network(str(n), strict=False) for n in (nets or [])]
@@ -214,11 +220,19 @@ class PacketInterceptor:
             else:
                 action = self.rules.evaluate(p, policy_state)
                 if action != "ACCEPT": reason = "POLICY_DEFAULT_DENY" if action == "DROP" else ""
+        if action == "ACCEPT" and flow is None:
+            # SYN-flood protection: half-open caps and per-source NEW rate limit.
+            limit_reason = self._admission_check(p, proto, now)
+            if limit_reason:
+                action = "DROP"; reason = limit_reason
         if action == "ACCEPT":
             if flow is None:
                 flow = self.table.create(p["src_ip"], p["dst_ip"], sport, dport, proto,
                                          icmp_id=p.get("icmp_id"), icmp_seq=p.get("icmp_seq"))
-                if proto == "TCP" and int(p["flags"]) & SYN:
+                if flow is None:
+                    # Table full and nothing evictable: hard drop (part 3).
+                    action = "DROP"; reason = "TABLE_FULL"
+                elif proto == "TCP" and int(p["flags"]) & SYN:
                     d=flow.directions[True]; d.expected_seq=(int(p["seq"])+1)&0xffffffff; d.window=int(p["window"])
                     if p.get("wscale") is not None: d.wscale=max(0, min(int(p["wscale"]), 14))
                     # Responder received the SYN (passive-open side), like nf_conntrack.
@@ -229,10 +243,43 @@ class PacketInterceptor:
             elif proto in ("UDP", "ICMP", "ICMPV6"):
                 flow.last_seen=now
                 d=flow.directions[forward]; d.packets+=1; d.bytes+=int(p.get("payload_len",0)); d.last_seen=now
-            if proto == "TCP" and flow.state == "CLOSED": self.table.remove(flow)
-        else:
+            if flow is not None and flow.half_open and flow.state not in ("SYN_SENT", "SYN_RECEIVED"):
+                self.table.mark_established(flow)
+            if flow is not None and proto == "TCP" and flow.state == "CLOSED":
+                self.table.remove(flow)
+        if action == "DROP":
             self._log_drop(p, result.state, reason or "OUT_OF_STATE")
         return {"verdict": action, "reason": reason, "state": result.state, "connection_state": policy_state, "packet": p}
+
+    def _admission_check(self, p, proto, now) -> Optional[str]:
+        """Return a drop reason when SYN-flood/table/rate limits reject a NEW flow."""
+        limits = self.limits
+        if proto == "TCP" and int(p.get("flags", 0) or 0) & SYN:
+            if limits.max_half_open_per_source and \
+                    self.table.half_open(str(p.get("src_ip"))) >= limits.max_half_open_per_source:
+                return "HALF_OPEN_LIMIT"
+            if limits.max_half_open_global and self.table.half_open() >= limits.max_half_open_global:
+                return "HALF_OPEN_LIMIT"
+        if limits.rate > 0 and not self._rate_allow(str(p.get("src_ip")), now):
+            return "RATE_LIMITED"
+        return None
+
+    def _rate_allow(self, src: str, now: float) -> bool:
+        """Per-source token bucket for NEW connections (part 3)."""
+        limits = self.limits
+        if len(self._rate_buckets) > 8192:
+            stale_after = (limits.burst / limits.rate if limits.rate > 0 else 0.0) + 10.0
+            self._rate_buckets = {
+                s: (t, last) for s, (t, last) in self._rate_buckets.items()
+                if now - last < stale_after
+            }
+        tokens, last = self._rate_buckets.get(src, (limits.burst, now))
+        tokens = min(limits.burst, tokens + max(0.0, now - last) * limits.rate)
+        if tokens >= 1.0:
+            self._rate_buckets[src] = (tokens - 1.0, now)
+            return True
+        self._rate_buckets[src] = (tokens, now)
+        return False
 
     def _log_drop(self, p, state, reason):
         event={"timestamp": datetime.now(timezone.utc).isoformat(), "event":"packet_drop", "reason":reason,
