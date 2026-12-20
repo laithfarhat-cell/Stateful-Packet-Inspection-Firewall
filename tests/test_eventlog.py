@@ -121,3 +121,36 @@ def test_ecs_icmp_and_port_scan_shapes():
     assert scan["event"]["kind"] == "alert"
     assert scan["event"]["category"] == ["intrusion-detection"]
     assert scan["spi"]["distinct_ports"] == 25
+
+
+def test_cli_replay_flushes_events_on_exit(tmp_path):
+    """CLI replays must persist buffered drops: main() closes the event log."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from scapy.all import IP, TCP, Ether, conf, wrpcap
+
+    conf.verb = 0
+    repo = Path(__file__).resolve().parents[1]
+    pcap = tmp_path / "deny.pcap"
+    wrpcap(str(pcap), [
+        Ether(src="00:11:22:33:44:55", dst="aa:bb:cc:dd:ee:ff") /
+        IP(src="198.51.100.9", dst="10.0.0.5") /
+        TCP(sport=55555, dport=4444, flags="S", seq=1),
+    ])
+    events = tmp_path / "events.json"
+    r = subprocess.run(
+        [sys.executable, "main.py", "--pcap", str(pcap),
+         "--events", str(events), "--rules", "rules.yaml"],
+        cwd=repo, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "DROP" in r.stdout
+    # Without an explicit close/flush this file never appears for short replays.
+    assert events.exists(), "events file must exist after the CLI exits"
+    lines = [l for l in events.read_text().splitlines() if l.strip()]
+    assert lines, "buffered drop events must be flushed on exit"
+    import json
+    last = json.loads(lines[-1])
+    assert last["event"]["action"] == "drop"
+    assert last["event"]["reason"] == "POLICY_DEFAULT_DENY"

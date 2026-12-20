@@ -84,24 +84,29 @@ def main(argv=None):
         from core.metrics import start_metrics_server
         server = start_metrics_server(firewall.metrics, port=args.metrics_port)
         print(f"Prometheus metrics on :{server.server_address[1]}/metrics")
-    if args.mode == "live":
-        if args.queue_bypass:
-            print("NOTE: apply rules with QUEUE_BYPASS=1 to pass --queue-bypass to "
-                  "NFQUEUE (kernel ACCEPTs while the firewall process is down):")
-            print(f"  sudo QUEUE={args.queue} QUEUE_BYPASS=1 scripts/setup_iptables.sh setup")
-        if args.dashboard:
-            from threading import Thread
-            Thread(target=render_dashboard, args=(firewall,), daemon=True).start()
-        firewall.run_live(args.queue, queue_directions=queue_directions); return 0
-    if args.mode == "dashboard": render_dashboard(firewall, once=args.once); return 0
-    if args.pcap:
-        results=firewall.replay_pcap(args.pcap)
-        for i, result in enumerate(results, 1): print(f"{i:05d} {result['verdict']:6} {result['reason'] or result['state']}")
-    else:
-        for name, packet in synthetic_scenarios():
-            result=firewall.inspect(packet); print(f"{name:20} {result['verdict']:6} {result['reason'] or result['state']}")
-    print(f"Active conntrack sessions: {len(firewall.table)}")
-    if args.dashboard: render_dashboard(firewall, once=args.once)
-    return 0
+    try:
+        if args.mode == "live":
+            if args.queue_bypass:
+                print("NOTE: apply rules with QUEUE_BYPASS=1 to pass --queue-bypass to "
+                      "NFQUEUE (kernel ACCEPTs while the firewall process is down):")
+                print(f"  sudo QUEUE={args.queue} QUEUE_BYPASS=1 scripts/setup_iptables.sh setup")
+            if args.dashboard:
+                from threading import Thread
+                Thread(target=render_dashboard, args=(firewall,), daemon=True).start()
+            firewall.run_live(args.queue, queue_directions=queue_directions); return 0
+        if args.mode == "dashboard": render_dashboard(firewall, once=args.once); return 0
+        if args.pcap:
+            results=firewall.replay_pcap(args.pcap)
+            for i, result in enumerate(results, 1): print(f"{i:05d} {result['verdict']:6} {result['reason'] or result['state']}")
+        else:
+            for name, packet in synthetic_scenarios():
+                result=firewall.inspect(packet); print(f"{name:20} {result['verdict']:6} {result['reason'] or result['state']}")
+        print(f"Active conntrack sessions: {len(firewall.table)}")
+        if args.dashboard: render_dashboard(firewall, once=args.once)
+        return 0
+    finally:
+        # Buffered event log: persist pending drops on every exit path (replay,
+        # synthetic scenarios, live shutdown), or short runs write nothing.
+        firewall.event_log.close()
 
 if __name__ == "__main__": raise SystemExit(main())
