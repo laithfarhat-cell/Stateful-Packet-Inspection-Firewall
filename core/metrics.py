@@ -16,9 +16,10 @@ DEFAULT_BUCKETS = (0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0)
 
 
 def _fmt_labels(labels: LabelKey) -> str:
+    """Render (sorted, escaped) label pairs -- escaping happens at scrape time."""
     if not labels:
         return ""
-    inner = ",".join(f'{k}="{v}"' for k, v in labels)
+    inner = ",".join(f'{k}="{_escape(v)}"' for k, v in sorted(labels))
     return "{" + inner + "}"
 
 
@@ -52,12 +53,13 @@ class Metrics:
         self._providers: Dict[str, Callable[[], Dict[str, float]]] = {}
 
     def inc(self, name: str, value: float = 1.0, **labels) -> None:
-        key = (name, tuple(sorted((k, _escape(v)) for k, v in labels.items())))
+        # kwargs order is stable per call site; sorting/escaping happen at render.
+        key = (name, tuple(labels.items()))
         with self._lock:
             self._counters[key] = self._counters.get(key, 0.0) + value
 
     def observe(self, name: str, value: float, **labels) -> None:
-        key = (name, tuple(sorted((k, _escape(v)) for k, v in labels.items())))
+        key = (name, tuple(labels.items()))
         with self._lock:
             hist = self._histograms.get(key)
             if hist is None:

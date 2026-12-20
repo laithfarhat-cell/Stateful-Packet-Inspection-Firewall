@@ -94,6 +94,7 @@ def test_port_wildcards(port):
 def classify(src, dst, internal):
     fw = PacketInterceptor.__new__(PacketInterceptor)
     fw.internal_networks = [ipaddress.ip_network(n, strict=False) for n in internal]
+    fw._internal_cache = {}
     return fw._classify_direction(src, dst)
 
 

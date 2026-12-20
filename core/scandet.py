@@ -20,7 +20,9 @@ class ScanDetector:
         self.window_seconds = float(window_seconds)
         self.distinct_ports = int(distinct_ports)
         self.block_seconds = float(block_seconds)
-        self._seen: Dict[str, Deque[Tuple[float, int]]] = {}
+        # Per source: (timestamps deque, port -> occurrence count) so the distinct
+        # count is len(counts) instead of rebuilding a set on every packet.
+        self._seen: Dict[str, Tuple[Deque[Tuple[float, int]], Dict[int, int]]] = {}
         self._blocked: Dict[str, float] = {}
         self._alerted_until: Dict[str, float] = {}
 
@@ -42,13 +44,18 @@ class ScanDetector:
         now = self.clock()
         cutoff = now - self.window_seconds
         if len(self._seen) > 4096:
-            self._seen = {s: q for s, q in self._seen.items()
+            self._seen = {s: (q, c) for s, (q, c) in self._seen.items()
                           if q and q[-1][0] >= cutoff}
-        q = self._seen.setdefault(src, deque())
-        q.append((now, int(port)))
+        q, counts = self._seen.setdefault(src, (deque(), {}))
+        port = int(port)
+        q.append((now, port))
+        counts[port] = counts.get(port, 0) + 1
         while q and q[0][0] < cutoff:
-            q.popleft()
-        distinct = len({p for _, p in q})
+            _, old_port = q.popleft()
+            counts[old_port] -= 1
+            if counts[old_port] <= 0:
+                del counts[old_port]
+        distinct = len(counts)
         if distinct < self.distinct_ports:
             return None
         event = None

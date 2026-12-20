@@ -65,17 +65,24 @@ class PacketInterceptor:
         }) if scan_cfg is not None else None
         # Direction source: explicit constructor arg (--internal-net) wins over rules.yaml.
         self._internal_override = internal_networks is not None
+        self._internal_cache: Dict[str, bool] = {}  # ip -> membership, cleared on reload
         nets = internal_networks if internal_networks is not None else getattr(rules, "internal_networks", None)
         self.internal_networks = [ipaddress.ip_network(str(n), strict=False) for n in (nets or [])]
 
     def _is_internal(self, ip: Optional[str]) -> bool:
         if not ip:
             return False
+        cached = self._internal_cache.get(ip)
+        if cached is not None:
+            return cached
         try:
             addr = ipaddress.ip_address(str(ip))
         except ValueError:
             return False
-        return any(addr in net for net in self.internal_networks)
+        result = any(addr in net for net in self.internal_networks)
+        if len(self._internal_cache) < 8192:
+            self._internal_cache[ip] = result
+        return result
 
     def _classify_direction(self, src: Optional[str], dst: Optional[str]) -> str:
         """internal->external OUTBOUND, external->internal INBOUND,
@@ -110,9 +117,20 @@ class PacketInterceptor:
                                         ICMPv6ParamProblem)
         icmpv6_errors = (ICMPv6DestUnreach, ICMPv6PacketTooBig,
                          ICMPv6TimeExceeded, ICMPv6ParamProblem)
+        if isinstance(packet, (bytes, bytearray, memoryview)):
+            # Raw IPv4/IPv6 datagram (e.g. from NFQUEUE before dissection).
+            data = bytes(packet)
+            if not data or data[0] >> 4 not in (4, 6):
+                raise ValueError("raw bytes are not an IPv4/IPv6 packet")
+            try:
+                packet = IP(data) if data[0] >> 4 == 4 else IPv6(data)
+            except Exception as exc:
+                raise ValueError("undecodable raw IP packet") from exc
         ip = packet[IP] if IP in packet else packet[IPv6] if IPv6 in packet else None
         if ip is None: raise ValueError("packet has no IPv4/IPv6 header")
-        p = {"src_ip": ip.src, "dst_ip": ip.dst, "payload_len": len(bytes(packet.payload)),
+        # payload_len is computed lazily in the branches that need it: serializing
+        # the payload here cost ~20% of the replay hot path (benchmark).
+        p = {"src_ip": ip.src, "dst_ip": ip.dst, "payload_len": 0,
              "direction": self._classify_direction(ip.src, ip.dst), "interface": ""}
         # Non-first IP fragments carry no transport header (part 2.6): flag them for an
         # explicit FRAGMENT_UNSUPPORTED drop instead of the MALFORMED fallthrough.
@@ -132,20 +150,21 @@ class PacketInterceptor:
         if ICMP in packet:
             i = packet[ICMP]
             p.update(protocol="ICMP", icmp_type=i.type, icmp_code=getattr(i, "code", 0),
-                     icmp_id=getattr(i, "id", None), icmp_seq=getattr(i, "seq", None))
+                     icmp_id=getattr(i, "id", None), icmp_seq=getattr(i, "seq", None),
+                     payload_len=len(bytes(packet.payload)))
             if i.type in ICMP_ERROR_TYPES["ICMP"]:
                 self._extract_quoted(i.payload, p)
         elif ICMPv6EchoRequest in packet or ICMPv6EchoReply in packet:
             i = packet[ICMPv6EchoRequest] if ICMPv6EchoRequest in packet else packet[ICMPv6EchoReply]
             p.update(protocol="ICMPV6", icmp_type=i.type, icmp_code=getattr(i, "code", 0),
-                     icmp_id=i.id, icmp_seq=i.seq)
-        elif any(cls in packet for cls in icmpv6_errors):
+                     icmp_id=i.id, icmp_seq=i.seq, payload_len=len(bytes(packet.payload)))
+        elif IPv6 in packet and any(cls in packet for cls in icmpv6_errors):
             i = packet[ICMPv6DestUnreach] if ICMPv6DestUnreach in packet else \
                 packet[ICMPv6PacketTooBig] if ICMPv6PacketTooBig in packet else \
                 packet[ICMPv6TimeExceeded] if ICMPv6TimeExceeded in packet else \
                 packet[ICMPv6ParamProblem]
             p.update(protocol="ICMPV6", icmp_type=i.type, icmp_code=getattr(i, "code", 0),
-                     icmp_id=None, icmp_seq=None)
+                     icmp_id=None, icmp_seq=None, payload_len=len(bytes(packet.payload)))
             if i.type in ICMP_ERROR_TYPES["ICMPV6"]:
                 self._extract_quoted(i.payload, p)
         elif TCP in packet:
@@ -332,6 +351,7 @@ class PacketInterceptor:
                 nets = getattr(new_rules, "internal_networks", None)
                 self.internal_networks = [ipaddress.ip_network(str(n), strict=False)
                                           for n in (nets or [])]
+                self._internal_cache.clear()
             if not self._tcp_loose_override:
                 self.tcp_loose = bool(getattr(new_rules, "tcp_loose", False))
             self.limits = getattr(new_rules, "limits", None) or Limits()
