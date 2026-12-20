@@ -150,6 +150,14 @@ class ConntrackTable:
             self._unnote_half_open(flow)
             return True
 
+    def state_counts(self) -> Dict[str, int]:
+        """Flow counts by session summary state (cheap, for metrics)."""
+        with self._lock:
+            counts: Dict[str, int] = {}
+            for flow in self._flows.values():
+                counts[flow.state] = counts.get(flow.state, 0) + 1
+            return counts
+
     def snapshot(self):
         with self._lock: return tuple(copy.deepcopy(tuple(self._flows.values())))
 

@@ -249,6 +249,8 @@ class RuleEngine:
         self.limits = _parse_limits(limits)
         # Port-scan detection (part 3): None disables it.
         self.scan = _parse_scan(scan)
+        # Optional metrics hook: called with the matched rule's index (part 3).
+        self.on_hit = None
         # CIDRs treated as "inside" when deriving packet direction (bug 1.2).
         self.internal_networks = []
         for i, net in enumerate(internal_networks or []):
@@ -314,7 +316,7 @@ class RuleEngine:
         return ipaddress.ip_address(actual) in ipaddress.ip_network(value, strict=False)
 
     def evaluate(self, packet: Dict[str, Any], state: str) -> str:
-        for rule in self.rules:
+        for index, rule in enumerate(self.rules):
             if str(rule.get("protocol", "any")).upper() not in ("ANY", packet.get("protocol", "").upper()): continue
             if str(rule.get("state", "any")).upper() not in ("ANY", state.upper()): continue
             if str(rule.get("direction", "any")).upper() not in ("ANY", packet.get("direction", "").upper()): continue
@@ -323,5 +325,7 @@ class RuleEngine:
             if not self._ip_match(rule.get("dst", rule.get("destination", "any")), packet["dst_ip"]): continue
             if not self._port_match(rule.get("src_port", "any"), int(packet.get("src_port", 0))): continue
             if not self._port_match(rule.get("dst_port", "any"), int(packet.get("dst_port", 0))): continue
+            if self.on_hit is not None:
+                self.on_hit(index)
             return str(rule.get("action", "DROP")).upper()
         return self.default

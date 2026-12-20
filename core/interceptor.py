@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from .conntrack import ConntrackTable
 from .eventlog import EventLog
+from .metrics import Metrics
 from .rule_engine import Limits
 from .scandet import ScanDetector
 from .tcp_fsm import ACK, FIN, RST, SYN, inspect_tcp, correlate_datagram
@@ -18,7 +19,8 @@ ICMP_ERROR_TYPES = {"ICMP": (3, 4, 11, 12), "ICMPV6": (1, 2, 3, 4)}
 
 class PacketInterceptor:
     def __init__(self, rules, table=None, event_path="firewall_events.json", clock=time.monotonic,
-                 internal_networks=None, tcp_loose=None, event_log=None):
+                 internal_networks=None, tcp_loose=None, event_log=None, audit=False,
+                 metrics=None):
         self.rules = rules; self.table = table or ConntrackTable(clock=clock); self.clock = clock
         self.event_path = Path(event_path); self.events = []
         # Buffered/rotating/ECS/rate-limited writer (part 3, logging).
@@ -33,6 +35,24 @@ class PacketInterceptor:
             self.table.max_flows = self.limits.max_flows
         self._rate_buckets: Dict[str, Any] = {}
         # Port-scan detection (part 3): None when disabled in the rules file.
+        # Audit/dry-run mode (part 3): log the verdict, always ACCEPT.
+        self.audit = bool(audit)
+        # Prometheus metrics (part 3): packets, rule hits, conntrack, latency.
+        self.metrics = metrics or Metrics()
+        self.metrics.register_gauge(
+            "spi_conntrack_flows",
+            lambda: {f'state="{state}"': float(count)
+                     for state, count in sorted(self.table.state_counts().items())})
+        self.metrics.register_gauge(
+            "spi_conntrack_early_drops",
+            lambda: {"": float(getattr(self.table, "early_drops", 0))})
+        self.metrics.register_gauge(
+            "spi_eventlog_events",
+            lambda: {'stream="written"': float(self.event_log.total_written),
+                     'stream="suppressed"': float(self.event_log.total_suppressed)})
+        if getattr(self.rules, "on_hit", None) is None:
+            self.rules.on_hit = lambda index: self.metrics.inc(
+                "spi_rule_hits_total", rule=str(index))
         scan_cfg = getattr(rules, "scan", None)
         self.scan = ScanDetector(clock, **{
             "window_seconds": scan_cfg.window_seconds,
@@ -163,8 +183,16 @@ class PacketInterceptor:
 
     def inspect(self, packet, direction: Optional[str] = None) -> Dict[str, Any]:
         # Keep lookup, validation, FSM transition, and table insertion atomic per firewall.
+        started = time.perf_counter()
         with self.table.transaction():
-            return self._inspect(packet, direction)
+            result = self._inspect(packet, direction)
+        self.metrics.observe("spi_inspect_duration_seconds", time.perf_counter() - started)
+        self.metrics.inc("spi_packets_total", verdict=result.get("verdict", "?"),
+                         reason=result.get("reason") or "none")
+        if self.audit and result.get("verdict") == "DROP":
+            # Dry-run: the drop is already logged; pass the packet through instead.
+            result = dict(result, verdict="ACCEPT", would_verdict="DROP", audit=True)
+        return result
 
     def _inspect(self, packet, direction: Optional[str] = None) -> Dict[str, Any]:
         try:
@@ -312,6 +340,8 @@ class PacketInterceptor:
             event["icmp_id"]=p.get("icmp_id")
         else:
             event["src_port"]=p.get("src_port"); event["dst_port"]=p.get("dst_port")
+        if self.audit:
+            event["audit"] = True
         self._write_event(event)
 
     def _write_event(self, event):

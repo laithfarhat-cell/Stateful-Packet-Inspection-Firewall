@@ -40,6 +40,10 @@ def main(argv=None):
     parser.add_argument("--events", default="firewall_events.json")
     parser.add_argument("--tcp-loose", action="store_true",
                         help="Adopt mid-stream TCP flows (nf_conntrack_tcp_loose semantics)")
+    parser.add_argument("--audit", action="store_true",
+                        help="Dry-run: log verdicts but always ACCEPT")
+    parser.add_argument("--metrics-port", type=int, default=0,
+                        help="Serve Prometheus /metrics on this port (0 = disabled)")
     parser.add_argument("--dashboard", action="store_true", help="Show conntrack dashboard (also during live mode)")
     parser.add_argument("--once", action="store_true", help="Render dashboard once")
     args=parser.parse_args(argv)
@@ -51,7 +55,12 @@ def main(argv=None):
         queue_directions[int(q)] = direction.upper()
     firewall=PacketInterceptor(RuleEngine.from_file(args.rules), event_path=args.events,
                                internal_networks=args.internal_net,
-                               tcp_loose=True if args.tcp_loose else None)
+                               tcp_loose=True if args.tcp_loose else None,
+                               audit=args.audit)
+    if args.metrics_port:
+        from core.metrics import start_metrics_server
+        server = start_metrics_server(firewall.metrics, port=args.metrics_port)
+        print(f"Prometheus metrics on :{server.server_address[1]}/metrics")
     if args.mode == "live":
         if args.dashboard:
             from threading import Thread
