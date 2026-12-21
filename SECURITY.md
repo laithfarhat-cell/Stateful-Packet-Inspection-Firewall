@@ -77,6 +77,22 @@ permanent error); and the token is absent from logs, exceptions,
 `repr()`/`str()` of sink/config, metrics, and ECS events (redacting dict +
 dedicated `__repr__`).
 
+**Source routing and IPv6 extension headers (SEC-5).** Source-routed and
+extension-header packets are a classic way to steer processing around a
+naive inspector. The firewall now walks the IPv6 extension-header chain on
+raw bytes before any state change: chains longer than 8 headers (or 512
+bytes of extensions) drop `IPV6_EXT_CHAIN_TOO_LONG`, a Hop-by-Hop header
+that is not first drops `IPV6_EXT_ORDER`, RH0 and Nimrod (type 1) always
+drop (`IPV6_RH0`, `IPV6_ROUTING_HEADER` -- the schema refuses to allow
+them), and types 2/3/4 are denied unless listed in
+`ipv6_routing_header.allow_types` (default deny, RFC 5095 §4 posture).
+IPv4 LSRR/SSRR/RR options drop `IPV4_SOURCE_ROUTE` unless
+`ipv4_source_route: allow` is set. Permitted routing-header packets are
+still checksum-validated (with the source-routing final-destination
+pseudo-header) and classified by the **header** destination address --
+routing-header processing itself is not emulated, so a host behind an
+allowed RH cannot be impersonated through segment rewriting.
+
 **Out of scope.** Application-layer (L7) inspection, peer authentication,
 anti-spoofing beyond directional policy, exactly-once telemetry, clustered
 HA, and OS/kernel-level attacks by a co-tenant with root.

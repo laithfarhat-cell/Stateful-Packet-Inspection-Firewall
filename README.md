@@ -41,7 +41,7 @@ python main.py [--mode replay|live|dashboard] [--pcap FILE]
 * `--tcp-loose` enables mid-stream pickup of in-flight TCP flows (see Policy below).
 * `--queue-direction N=DIRECTION` (repeatable) pins the direction of packets arriving on live-mode queue `N`, e.g. `--queue-direction 0=INPUT --queue-direction 2=FORWARD` to match the chains used by `scripts/setup_iptables.sh`.
 * `--mode dashboard` prints an updating Rich conntrack view; `--once` renders a snapshot. `--dashboard` can show a snapshot after replay.
-* Dropped packets are appended as one JSON object per line to `firewall_events.json` (or `--events`). Reasons include `INVALID_FLAGS`, `OUT_OF_STATE`, `SEQ_OUT_OF_WINDOW`, `RST_NOT_EXACT`, `BAD_CHECKSUM`, `POLICY_DEFAULT_DENY`, `FRAGMENT_UNSUPPORTED`, `MALFORMED_PACKET`, `HALF_OPEN_LIMIT`, `TABLE_FULL`, `RATE_LIMITED`, `SOURCE_BLOCKED`, `INTERNAL_ERROR`, and `LOG_RATE_LIMITED` (event-log summaries). ICMP drop events log `icmp_type`, `icmp_code` and `icmp_id` instead of null ports.
+* Dropped packets are appended as one JSON object per line to `firewall_events.json` (or `--events`). Reasons include `INVALID_FLAGS`, `OUT_OF_STATE`, `SEQ_OUT_OF_WINDOW`, `RST_NOT_EXACT`, `BAD_CHECKSUM`, `IPV6_RH0`, `IPV6_ROUTING_HEADER`, `IPV6_EXT_CHAIN_TOO_LONG`, `IPV6_EXT_ORDER`, `IPV4_SOURCE_ROUTE`, `POLICY_DEFAULT_DENY`, `FRAGMENT_UNSUPPORTED`, `MALFORMED_PACKET`, `HALF_OPEN_LIMIT`, `TABLE_FULL`, `RATE_LIMITED`, `SOURCE_BLOCKED`, `INTERNAL_ERROR`, and `LOG_RATE_LIMITED` (event-log summaries). ICMP drop events log `icmp_type`, `icmp_code` and `icmp_id` instead of null ports.
 
 ## Policy
 
@@ -98,6 +98,45 @@ Non-first IP fragments (no transport header) are dropped with the explicit reaso
 `FRAGMENT_UNSUPPORTED`, never silently as `MALFORMED_PACKET`. First fragments are
 processed normally; this implementation does not reassemble, so fragmented flows are
 partially tracked -- see "Known limitations".
+
+### IPv6 extension headers and IPv4 source routing (`ipv6_routing_header`, `ipv4_source_route`)
+
+Every packet's IPv6 extension-header chain (and IPv4 record/strict/loose
+source-route options) is inspected on raw wire bytes **before** the
+checksum gate and before any state change. Both checks are side-effect-free
+static policy, so they run first on the packet path and yield their own
+drop reasons instead of `BAD_CHECKSUM` when a packet violates both.
+
+```yaml
+ipv6_routing_header:
+  allow_types: [2,3,4]    # default [] -- every routing header denied
+ipv4_source_route: drop   # drop (default) | allow
+```
+
+* **Chain limits.** More than 8 extension headers, or more than 512 bytes
+  of extension headers, drops with `IPV6_EXT_CHAIN_TOO_LONG`. A
+  Hop-by-Hop header anywhere but first drops with `IPV6_EXT_ORDER`
+  (RFC 8200 §3).
+* **Routing headers.** Type 0 (RH0, RFC 5095) and type 1 (Nimrod) always
+  drop with `IPV6_RH0` / `IPV6_ROUTING_HEADER` -- the schema refuses an
+  `allow_types` entry for them. Types 2, 3, and 4 are denied by default
+  (`IPV6_ROUTING_HEADER`) and only pass when listed in
+  `ipv6_routing_header.allow_types` (any other type is refused at load).
+  A permitted routing-header packet continues through the normal
+  checksum gate and rule evaluation.
+* **IPv4 source routing.** LSRR (131), SSRR (137), and RR (7) options
+  drop with `IPV4_SOURCE_ROUTE` by default; `ipv4_source_route: allow`
+  disables that drop (the checksum gate still validates them).
+* **Address choice after a permitted routing header.** The firewall does
+  **not** emulate routing-header processing: it never rewrites the
+  destination to the next segment. Classification and matching always
+  use the destination address carried in the IPv6 header.
+
+**Migration note (SEC-5):** previously these packets were evaluated as if
+no routing header or source-route option existed. The new defaults deny
+them (`IPV6_RH0`, `IPV6_ROUTING_HEADER`, `IPV4_SOURCE_ROUTE`); set
+`ipv6_routing_header.allow_types` / `ipv4_source_route: allow` explicitly
+to keep old captures flowing.
 
 ### Checksum validation (`checksum_validation`) and RST policy (`rst_policy`)
 

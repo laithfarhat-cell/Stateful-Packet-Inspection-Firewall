@@ -7,6 +7,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **SEC-5 — IPv6 extension headers and IPv4 source routing.** The
+  extension-header chain is walked on raw bytes before the checksum gate
+  and before any state change: >8 headers (or >512 bytes of extensions)
+  drop `IPV6_EXT_CHAIN_TOO_LONG`, a non-first Hop-by-Hop header drops
+  `IPV6_EXT_ORDER`, RH0 and type 1 always drop (`IPV6_RH0`,
+  `IPV6_ROUTING_HEADER`), and types 2/3/4 are denied unless listed in the
+  new `ipv6_routing_header.allow_types` (default deny; the schema refuses
+  types 0/1 and anything outside 2/3/4). IPv4 LSRR/SSRR/RR options drop
+  `IPV4_SOURCE_ROUTE` unless the new `ipv4_source_route: allow` is set.
+  Permitted routing-header packets are checksum-validated with the
+  source-routing final-destination pseudo-header, and classification uses
+  the IPv6 header destination (RH processing is not emulated — documented
+  in README). See README "IPv6 extension headers and IPv4 source routing".
 - **SEC-1 / SEC-2 — checksum validation and RFC 5961 RST policy.**
   Wire checksums (IPv4 header, TCP, UDP, ICMP, ICMPv6 incl. pseudo-headers)
   are now validated on raw bytes *before* any conntrack, FSM, window,

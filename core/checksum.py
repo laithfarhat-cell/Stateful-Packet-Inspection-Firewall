@@ -92,6 +92,40 @@ def _validate_transport(segment: bytes, proto: int, pseudo: bytes,
     return None
 
 
+def _v4_source_route_final_dst(raw: bytes, ihl: int) -> bytes:
+    """Pseudo-header dst for source-routed packets (SEC-5).
+
+    When exactly one LSRR/SSRR option carries at least one address, the
+    transport checksum is computed with the FINAL destination (last
+    address of the option), matching RFC 793 source-routing practice and
+    scapy's ``in4_pseudoheader``.  Everything else keeps the header dst.
+    """
+    i = 20
+    found: Optional[bytes] = None
+    count = 0
+    while i < ihl:
+        opt = raw[i]
+        if opt == 0:
+            break
+        if opt == 1:
+            i += 1
+            continue
+        if i + 1 >= ihl:
+            break
+        length = raw[i + 1]
+        if length < 2 or i + length > ihl:
+            break
+        if opt in (131, 137) and length >= 7:   # LSRR / SSRR
+            count += 1
+            n = (length - 3) // 4
+            if n:
+                found = raw[i + 3 + 4 * (n - 1):i + 3 + 4 * n]
+        i += length
+    if count == 1 and found:
+        return found
+    return raw[16:20]
+
+
 def _validate_v4(raw: bytes) -> Optional[str]:
     ihl = (raw[0] & 0x0F) * 4
     if ihl < 20 or len(raw) < ihl:
@@ -111,14 +145,16 @@ def _validate_v4(raw: bytes) -> Optional[str]:
     if proto == 6:                       # TCP (hottest path: pseudo + verify)
         if len(segment) < 20:
             return None
-        pseudo = raw[12:20] + b"\x00\x06" + len(segment).to_bytes(2, "big")
+        pseudo = raw[12:16] + _v4_source_route_final_dst(raw, ihl) + \
+            b"\x00\x06" + len(segment).to_bytes(2, "big")
         return None if _internet_checksum_2(pseudo, segment) == 0 else "TCP"
     if proto == 17:                      # UDP
         if len(segment) < 8:
             return None
         if segment[6:8] == b"\x00\x00":
             return None                  # RFC 768: IPv4 zero = not computed
-        pseudo = raw[12:20] + b"\x00\x11" + len(segment).to_bytes(2, "big")
+        pseudo = raw[12:16] + _v4_source_route_final_dst(raw, ihl) + \
+            b"\x00\x11" + len(segment).to_bytes(2, "big")
         return None if _internet_checksum_2(pseudo, segment) == 0 else "UDP"
     # ICMPv4: no pseudo-header
     if len(segment) < 8:
@@ -127,10 +163,18 @@ def _validate_v4(raw: bytes) -> Optional[str]:
 
 
 def _walk_v6_ext(raw: bytes) -> Optional[tuple]:
-    """Return (transport_proto, transport_offset) or None if unvalidatable."""
+    """Return (transport_proto, transport_offset, final_dst) or None.
+
+    ``final_dst`` is the address the sender used for the transport
+    checksum pseudo-header when a Routing Header with segments-left is
+    present (last address; SRv6 type 4 uses the first), matching RFC 2460
+    §8.1 practice and scapy's ``in6_pseudoheader``.  None when the header
+    destination applies.
+    """
     next_hdr = raw[6]
     offset = 40
     chain = 0
+    final_dst: Optional[bytes] = None
     while next_hdr in _EXT_HEADERS:
         chain += 1
         if chain > _MAX_EXT_CHAIN or offset + 2 > len(raw):
@@ -143,12 +187,28 @@ def _walk_v6_ext(raw: bytes) -> Optional[tuple]:
             if frag_field & 0xFFF8:      # non-zero fragment offset
                 return None
             offset += 8
+        elif next_hdr == 43:             # routing header
+            if offset + 4 > len(raw):
+                return None
+            length = (raw[offset + 1] + 1) * 8
+            if offset + length > len(raw):
+                return None
+            segleft = raw[offset + 3]
+            rh_type = raw[offset + 2]
+            addr_count = (length - 8) // 16
+            if final_dst is None and segleft and addr_count:
+                if rh_type == 4:         # SRv6: first segment
+                    final_dst = raw[offset + 8:offset + 24]
+                else:                    # classic RH: last address
+                    last = offset + 8 + 16 * (addr_count - 1)
+                    final_dst = raw[last:last + 16]
+            offset += length
         elif next_hdr == 51:             # AH: length in 4-octet units, +2*4
             length = (raw[offset + 1] + 2) * 4
             if offset + length > len(raw):
                 return None
             offset += length
-        else:                            # HBH / routing / dst-opts: +1*8
+        else:                            # HBH / dst-opts: +1*8
             length = (raw[offset + 1] + 1) * 8
             if offset + length > len(raw):
                 return None
@@ -156,7 +216,7 @@ def _walk_v6_ext(raw: bytes) -> Optional[tuple]:
         next_hdr = nxt
     if next_hdr == 50:                   # ESP: payload encrypted, unvalidatable
         return None
-    return next_hdr, offset
+    return next_hdr, offset, final_dst
 
 
 def _validate_v6(raw: bytes) -> Optional[str]:
@@ -168,11 +228,12 @@ def _validate_v6(raw: bytes) -> Optional[str]:
     walked = _walk_v6_ext(raw)
     if walked is None:
         return None
-    proto, offset = walked
+    proto, offset, final_dst = walked
     if proto not in (6, 17, 58):
         return None
     segment = raw[offset:40 + payload_len]
-    pseudo = _pseudo_v6(raw[8:24], raw[24:40], proto, len(segment))
+    dst = final_dst if final_dst is not None else raw[24:40]
+    pseudo = _pseudo_v6(raw[8:24], dst, proto, len(segment))
     return _validate_transport(segment, proto, pseudo, udp_zero_ok=False)
 
 

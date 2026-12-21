@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 from .checksum import validate_ip_checksums
 from .conntrack import ConntrackTable
 from .eventlog import EventLog
+from .ext_headers import check_ipv4_source_route, check_ipv6_ext_policy
 from .metrics import Metrics
 from .rule_engine import Limits
 from .scandet import ScanDetector
@@ -65,6 +66,12 @@ class PacketInterceptor:
         # SEC-1: checksum gate (strict|skip_local|off) and RFC 5961 RST policy.
         self.checksum_validation = getattr(rules, "checksum_validation", "strict")
         self.rst_policy = getattr(rules, "rst_policy", "rfc5961")
+        # SEC-5: IPv6 extension-header policy (RH0/Nimrod always denied;
+        # types 2/3/4 only via allow_types) + IPv4 source-route options.
+        rh_cfg = getattr(rules, "ipv6_routing_header", None) or {}
+        self.ipv6_rh_allow = frozenset(rh_cfg.get("allow_types", ()))
+        self.ipv4_source_route = getattr(rules, "ipv4_source_route",
+                                         "drop") or "drop"
         # SYN-flood / table / rate limits (part 3), applied from the rules engine.
         self.limits = getattr(rules, "limits", None) or Limits()
         if self.limits.max_flows > 0:
@@ -279,8 +286,8 @@ class PacketInterceptor:
         except Exception:
             return None
 
-    def _checksum_failure(self, packet, direction: Optional[str],
-                          raw) -> Optional[str]:
+    def _checksum_failure(self, wire_bytes: Optional[bytes],
+                          direction: Optional[str]) -> Optional[str]:
         """SEC-1 gate: run BEFORE lookup/FSM/scan/rate-limit side effects."""
         if self.checksum_validation == "off":
             return None
@@ -288,7 +295,6 @@ class PacketInterceptor:
             # Locally generated packets on the OUTPUT queue may carry
             # CHECKSUM_PARTIAL (kernel NIC offload) -- see README.
             return None
-        wire_bytes = self._wire_ip_bytes(packet, raw)
         if not wire_bytes:
             return None
         try:
@@ -296,29 +302,62 @@ class PacketInterceptor:
         except Exception:
             return None  # unparseable: MALFORMED_PACKET owns it downstream
 
+    def _ext_policy_failure(self, wire_bytes: Optional[bytes]) -> Optional[str]:
+        """SEC-5 static policy on wire bytes (no state touched either way)."""
+        if not wire_bytes:
+            return None
+        try:
+            version = wire_bytes[0] >> 4
+            if version == 6:
+                return check_ipv6_ext_policy(wire_bytes, self.ipv6_rh_allow)
+            if version == 4 and self.ipv4_source_route == "drop":
+                return check_ipv4_source_route(wire_bytes)
+        except Exception:
+            return None
+        return None
+
+    def _drop_static(self, packet, direction: Optional[str],
+                     reason: str) -> Dict[str, Any]:
+        """DROP with no state change: rate-limited event log, INVALID state."""
+        p = self.normalize(packet, direction)
+        self._log_drop(p, "INVALID", reason)
+        return {"verdict": "DROP", "reason": reason, "state": "INVALID",
+                "connection_state": "INVALID", "packet": p}
+
     def _drop_bad_checksum(self, packet, protocol: str,
                            direction: Optional[str]) -> Dict[str, Any]:
         """DROP BAD_CHECKSUM with no state change: metric + rate-limited log."""
-        p = self.normalize(packet, direction)
         self.metrics.inc("spi_checksum_failures_total", protocol=protocol)
-        self._log_drop(p, "INVALID", "BAD_CHECKSUM")
-        return {"verdict": "DROP", "reason": "BAD_CHECKSUM", "state": "INVALID",
-                "connection_state": "INVALID", "packet": p}
+        return self._drop_static(packet, direction, "BAD_CHECKSUM")
 
     def inspect(self, packet, direction: Optional[str] = None,
                 raw: Optional[bytes] = None) -> Dict[str, Any]:
         # Keep lookup, validation, FSM transition, and table insertion atomic per firewall.
         started = time.perf_counter()
         try:
-            # SEC-1: validate checksums before ANY side effect -- no conntrack
-            # lookup/insert/delete, no FSM transition, no window update, no
-            # scan-detection recording, no rate-limit token consumption.
-            checksum_failure = self._checksum_failure(packet, direction, raw)
-            if checksum_failure is not None:
-                result = self._drop_bad_checksum(packet, checksum_failure, direction)
+            # Wire bytes fetched once (fast: IP layer .original / raw NFQUEUE
+            # payload) and shared by the SEC-1 checksum gate and the SEC-5
+            # extension-header policy. Both run before ANY side effect -- no
+            # conntrack lookup/insert/delete, no FSM transition, no window
+            # update, no scan-detection recording, no rate-limit tokens.
+            wire_bytes = self._wire_ip_bytes(packet, raw)
+            # SEC-5 static policy first: side-effect-free, cheaper than the
+            # checksum sums, and it yields the policy-specific reason
+            # (IPV6_RH0, IPV4_SOURCE_ROUTE, ...). The SEC-1 checksum gate
+            # runs next -- still before every conntrack/FSM/scan/rate side
+            # effect, which is what SEC-1 requires.
+            ext_reason = self._ext_policy_failure(wire_bytes)
+            if ext_reason is not None:
+                result = self._drop_static(packet, direction, ext_reason)
             else:
-                with self.table.transaction():
-                    result = self._inspect(packet, direction)
+                checksum_failure = self._checksum_failure(wire_bytes,
+                                                          direction)
+                if checksum_failure is not None:
+                    result = self._drop_bad_checksum(packet, checksum_failure,
+                                                     direction)
+                else:
+                    with self.table.transaction():
+                        result = self._inspect(packet, direction)
         except Exception:
             result = self._internal_error()
         self.metrics.observe("spi_inspect_duration_seconds", time.perf_counter() - started)

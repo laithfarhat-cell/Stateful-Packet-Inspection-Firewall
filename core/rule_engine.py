@@ -33,8 +33,14 @@ ALLOWED_SINK_KEYS = {"url", "batch_events", "batch_seconds", "queue_size",
                      "timeout_seconds", "ca_file"}
 
 ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks", "tcp_loose", "limits",
-                    "scan_detection", "sinks", "checksum_validation", "rst_policy", "metrics"}
+                    "scan_detection", "sinks", "checksum_validation", "rst_policy", "metrics",
+                    "ipv6_routing_header", "ipv4_source_route"}
 ALLOWED_METRICS_KEYS = {"host", "port"}
+ALLOWED_IPV6_RH_KEYS = {"allow_types"}
+# SEC-5: only MIP6-style types 2/3/4 are configurable; RH0 (0) and Nimrod
+# (1) are always dropped (RFC 5095), everything else is never allow-listed.
+ALLOWABLE_IPV6_RH_TYPES = {2, 3, 4}
+ALLOWED_IPV4_SOURCE_ROUTE = ("drop", "allow")
 # SEC-1: checksum gate before any conntrack side effect; RFC 5961 RST policy.
 VALID_CHECKSUM_MODES = ("strict", "skip_local", "off")
 VALID_RST_POLICIES = ("rfc5961", "permissive", "strict")
@@ -265,6 +271,55 @@ def _parse_metrics(data):
     return out
 
 
+def _parse_ipv6_routing_header(data):
+    """Validate ``ipv6_routing_header: {allow_types: [...]}`` (SEC-5)."""
+    if data is None:
+        return {"allow_types": []}
+    if not isinstance(data, dict):
+        raise RuleValidationError(
+            "ipv6_routing_header: must be a mapping with 'allow_types'")
+    unknown = set(data) - ALLOWED_IPV6_RH_KEYS
+    if unknown:
+        raise RuleValidationError(
+            "ipv6_routing_header: unknown key(s): "
+            f"{', '.join(sorted(map(str, unknown)))} "
+            f"(allowed: {', '.join(sorted(ALLOWED_IPV6_RH_KEYS))})")
+    types = data.get("allow_types", [])
+    if not isinstance(types, list):
+        raise RuleValidationError(
+            "ipv6_routing_header.allow_types: must be a list of header types")
+    for value in types:
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or not 0 <= value <= 255:
+            raise RuleValidationError(
+                f"ipv6_routing_header.allow_types: invalid type {value!r} "
+                "(expected an integer 0-255)")
+        if value == 0:
+            raise RuleValidationError(
+                "ipv6_routing_header.allow_types: type0 (RH0) can never be "
+                "allowed -- RFC 5095")
+        if value == 1:
+            raise RuleValidationError(
+                "ipv6_routing_header.allow_types: type1 (Nimrod) can never "
+                "be allowed")
+        if value not in ALLOWABLE_IPV6_RH_TYPES:
+            raise RuleValidationError(
+                f"ipv6_routing_header.allow_types: type {value} is not "
+                f"configurable (only {sorted(ALLOWABLE_IPV6_RH_TYPES)})")
+    return {"allow_types": sorted(set(types))}
+
+
+def _parse_ipv4_source_route(value):
+    """Validate ``ipv4_source_route: drop | allow`` (SEC-5, default drop)."""
+    if value is None:
+        return "drop"
+    if not isinstance(value, str) or value.lower() not in ALLOWED_IPV4_SOURCE_ROUTE:
+        raise RuleValidationError(
+            f"ipv4_source_route: invalid value {value!r} "
+            f"(expected one of {', '.join(ALLOWED_IPV4_SOURCE_ROUTE)})")
+    return value.lower()
+
+
 def _parse_limits(data) -> Limits:
     if data is None:
         return Limits()
@@ -343,7 +398,8 @@ class RuleEngine:
                  internal_networks: Optional[Iterable[str]] = None, tcp_loose: bool = False,
                  limits=None, scan=None, sinks=None,
                  checksum_validation: Optional[str] = None,
-                 rst_policy: Optional[str] = None, metrics=None):
+                 rst_policy: Optional[str] = None, metrics=None,
+                 ipv6_routing_header=None, ipv4_source_route=None):
         default_u = str(default).upper()
         if default_u not in ALLOWED_ACTIONS:
             raise RuleValidationError(
@@ -382,6 +438,9 @@ class RuleEngine:
         self.sinks = _parse_sinks(sinks)
         # SEC-3: optional /metrics bind override (token lives in env only).
         self.metrics_config = _parse_metrics(metrics)
+        # SEC-5: IPv6 extension-header policy + IPv4 source-route options.
+        self.ipv6_routing_header = _parse_ipv6_routing_header(ipv6_routing_header)
+        self.ipv4_source_route = _parse_ipv4_source_route(ipv4_source_route)
         # Optional metrics hook: called with the matched rule's index (part 3).
         self.on_hit = None
         # CIDRs treated as "inside" when deriving packet direction (bug 1.2).
@@ -439,7 +498,9 @@ class RuleEngine:
                    data.get("sinks"),
                    checksum_validation=data.get("checksum_validation"),
                    rst_policy=data.get("rst_policy"),
-                   metrics=data.get("metrics"))
+                   metrics=data.get("metrics"),
+                   ipv6_routing_header=data.get("ipv6_routing_header"),
+                   ipv4_source_route=data.get("ipv4_source_route"))
 
     @staticmethod
     def _port_match(rule_value, actual) -> bool:
