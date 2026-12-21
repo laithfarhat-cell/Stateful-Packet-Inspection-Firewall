@@ -31,7 +31,10 @@ jobs:
         if: runner.os == 'Linux'
         run: mypy core main.py
       - name: Pytest
-        run: python -m pytest -q
+        # ci_pytest.py runs pytest and turns FAILED/ERROR lines into
+        # ::error:: annotations (job logs may be unreachable from
+        # restricted networks; annotations are not).
+        run: python scripts/ci_pytest.py
 
   container-live-smoke:
     name: container build + replay + NFQUEUE live smoke
