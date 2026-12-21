@@ -33,15 +33,14 @@ def drop_privileges(user: Optional[str] = "nobody", *,
     * ``"dropped"``             -- privileges were dropped to ``user``
 
     Raises ``RuntimeError`` if the account does not exist or the drop fails
-    (euid is still 0 afterwards).  All OS calls are injectable for testing
-    (resolved at call time so tests can monkeypatch ``os``).
+    (euid is still 0 afterwards).  All OS calls are injectable for testing.
+    Defaults are resolved at each point of use -- never up front -- so the
+    disabled/unprivileged paths do not touch POSIX-only attributes (Windows
+    has no os.setgroups/setuid; live mode never runs there anyway).
     """
-    geteuid = geteuid if geteuid is not None else os.geteuid
-    setgroups = setgroups if setgroups is not None else os.setgroups
-    setgid = setgid if setgid is not None else os.setgid
-    setuid = setuid if setuid is not None else os.setuid
     if not enabled or not user:
         return "disabled"
+    geteuid = geteuid if geteuid is not None else os.geteuid
     if geteuid() != 0:
         return "already-unprivileged"
 
@@ -55,6 +54,9 @@ def drop_privileges(user: Optional[str] = "nobody", *,
         ) from None
     uid, gid = pw.pw_uid, pw.pw_gid
 
+    setgroups = setgroups if setgroups is not None else os.setgroups
+    setgid = setgid if setgid is not None else os.setgid
+    setuid = setuid if setuid is not None else os.setuid
     setgroups([gid])      # supplementary groups -> only the target group
     setgid(gid)
     setuid(uid)

@@ -18,6 +18,16 @@ from core.lifecycle import drop_privileges, install_exit_handlers
 REPO = Path(__file__).resolve().parents[1]
 
 
+def test_disabled_path_never_touches_posix_apis(monkeypatch):
+    """Windows has no os.setgroups/setuid/geteuid: the disabled path must
+    return before resolving ANY POSIX default (reproduced the CI failure
+    'module os has no attribute setgroups' on windows-latest)."""
+    for name in ("setgroups", "setgid", "setuid", "geteuid"):
+        monkeypatch.delattr(os, name, raising=False)
+    assert drop_privileges(enabled=False) == "disabled"
+    assert drop_privileges(user=None) == "disabled"
+
+
 def test_disabled_returns_disabled(monkeypatch):
     def boom(*a, **k): raise AssertionError("os must not be touched when disabled")
     # raising=False: Windows has no os.geteuid at all; the point of the test
