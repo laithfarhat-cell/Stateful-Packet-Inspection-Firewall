@@ -278,16 +278,21 @@ def test_schema_accepts_valid_sink_block(tmp_path):
 def test_resolve_precedence_cli_over_yaml_over_env():
     yaml_cfg = {"http": {"url": "http://yaml/ingest", "batch_events": 7}}
     env = {"SPI_SPECTRA_URL": "http://env/ingest", "SPI_SPECTRA_TOKEN": "tkn"}
+    # SEC-4: remote cleartext http + token needs the explicit opt-out;
+    # precedence itself is what this test checks.
     # CLI wins
-    out = resolve_sink_config(yaml_cfg, cli_url="http://cli/ingest", env=env)
+    out = resolve_sink_config(yaml_cfg, cli_url="http://cli/ingest", env=env,
+                              allow_insecure=True)
     assert out["http"]["url"] == "http://cli/ingest"
     assert out["http"]["batch_events"] == 7          # yaml tuning kept
     assert out["http"]["token"] == "tkn"             # token env-only
     # yaml wins over env
-    out = resolve_sink_config(yaml_cfg, cli_url=None, env=env)
+    out = resolve_sink_config(yaml_cfg, cli_url=None, env=env,
+                              allow_insecure=True)
     assert out["http"]["url"] == "http://yaml/ingest"
     # env alone enables the sink
-    out = resolve_sink_config(None, cli_url=None, env=env)
+    out = resolve_sink_config(None, cli_url=None, env=env,
+                              allow_insecure=True)
     assert out["http"]["url"] == "http://env/ingest"
     # nothing -> off
     assert resolve_sink_config(None, cli_url=None, env={}) is None

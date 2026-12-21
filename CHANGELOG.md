@@ -23,6 +23,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not counted by port-scan detection, SYN-flood limits, or rate-limit token
   buckets. See README "Checksum validation and RST policy" and SECURITY.md
   for the threat model and migration notes.
+- **SEC-4 — bearer token transport.** With `SPI_SPECTRA_TOKEN` set, the
+  HTTP sink now requires `https://` (only a *resolved* loopback address —
+  `127.0.0.0/8`, `::1`, `localhost` — may stay `http://`); the explicit
+  opt-out `--sink-allow-insecure-http` permits remote cleartext and logs a
+  warning. Userinfo URLs (`user:pass@host`) are rejected. TLS verification
+  is always on (default context, minimum TLS 1.2, optional
+  `sinks.http.ca_file` for private CAs) and can never be disabled. Redirects
+  are never followed — a 3xx is a permanent sink error so the Authorization
+  header cannot leak to a `Location` target. The token never appears in
+  logs, exceptions, `repr()`/`str()` of the sink or resolved config
+  (redacting dict), metrics, or ECS events; `Content-Type: application/json`
+  and the request timeout are asserted by tests.
 - **SEC-3 — `/metrics` exposure.** The Prometheus endpoint now binds
   `127.0.0.1` by default (`--metrics-host`, rules.yaml `metrics.host/port`;
   the schema rejects `metrics.token`). A non-loopback bind without a bearer

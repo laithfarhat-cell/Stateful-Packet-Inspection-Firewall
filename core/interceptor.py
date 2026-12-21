@@ -50,7 +50,10 @@ class PacketInterceptor:
                 batch_seconds=http_cfg.get("batch_seconds", 1.0),
                 queue_size=http_cfg.get("queue_size", 4096),
                 timeout_seconds=http_cfg.get("timeout_seconds", 2.0),
-                metrics=self.metrics)
+                metrics=self.metrics,
+                ca_file=http_cfg.get("ca_file"),
+                allow_insecure_http=bool(
+                    http_cfg.get("allow_insecure_http")))
         # Buffered/rotating/ECS/rate-limited writer (part 3, logging).
         self.event_log = event_log or EventLog(event_path, clock=clock,
                                                metrics=self.metrics, sink=sink)

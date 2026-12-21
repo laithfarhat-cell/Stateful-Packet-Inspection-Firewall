@@ -42,6 +42,11 @@ def main(argv=None):
                         metavar="USER",
                         help="live mode: after binding NFQUEUE drop to USER "
                              "(default: nobody; pass an empty string to keep root)")
+    parser.add_argument("--sink-allow-insecure-http", action="store_true",
+                        help="SEC-4: allow sending SPI_SPECTRA_TOKEN to a "
+                             "cleartext http:// collector (WARNING: logs a "
+                             "warning; https:// or loopback normally "
+                             "required when a token is set)")
     parser.add_argument("--sink-http", metavar="URL", default=None,
                         help="also ship events to this http(s) collector "
                              "(bearer token from SPI_SPECTRA_TOKEN env only; "
@@ -92,8 +97,9 @@ def main(argv=None):
     engine = RuleEngine.from_file(args.rules)
     # G6: HTTP event sink (OFF unless a URL is configured anywhere).
     from core.sink import resolve_sink_config
-    sink_config = resolve_sink_config(getattr(engine, "sinks", None),
-                                      cli_url=args.sink_http)
+    sink_config = resolve_sink_config(
+        getattr(engine, "sinks", None), cli_url=args.sink_http,
+        allow_insecure=args.sink_allow_insecure_http)
     firewall=PacketInterceptor(engine, event_path=args.events,
                                internal_networks=args.internal_net,
                                tcp_loose=True if args.tcp_loose else None,

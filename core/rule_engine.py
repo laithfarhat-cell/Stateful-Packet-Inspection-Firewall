@@ -29,7 +29,8 @@ MAX_RULES = 1000
 
 # G6: outbound event sinks. Secrets are rejected here -- the bearer token may
 # only come from the SPI_SPECTRA_TOKEN environment variable.
-ALLOWED_SINK_KEYS = {"url", "batch_events", "batch_seconds", "queue_size", "timeout_seconds"}
+ALLOWED_SINK_KEYS = {"url", "batch_events", "batch_seconds", "queue_size",
+                     "timeout_seconds", "ca_file"}
 
 ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks", "tcp_loose", "limits",
                     "scan_detection", "sinks", "checksum_validation", "rst_policy", "metrics"}
@@ -223,6 +224,11 @@ def _parse_sinks(data):
     if "timeout_seconds" in http:
         out["timeout_seconds"] = float(_positive_number(
             http["timeout_seconds"], "sinks.http.timeout_seconds", integer=False))
+    if "ca_file" in http:
+        # SEC-4: optional CA bundle for a private-CA https collector.
+        if not isinstance(http["ca_file"], str) or not http["ca_file"]:
+            raise RuleValidationError("sinks.http.ca_file: must be a file path")
+        out["ca_file"] = http["ca_file"]
     return {"http": out}
 
 

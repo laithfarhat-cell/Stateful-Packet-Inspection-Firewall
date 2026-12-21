@@ -64,6 +64,19 @@ version disclosure, and label hygiene (no raw IPs/ports in any metric
 label) bound the blast radius. `/healthz` remains unauthenticated but
 returns only the exact body `ok`.
 
+**Credential transport (SEC-4).** The HTTP event sink used to send the
+`SPI_SPECTRA_TOKEN` bearer token to whatever URL was configured, including
+cleartext `http://`, and urllib silently followed 3xx redirects — both
+expose the token to anyone on path (or to an attacker-controlled redirect
+target). Now: with a token set, only `https://` (or a *resolved* loopback
+address) is accepted unless `--sink-allow-insecure-http` is passed (logged
+warning); userinfo URLs are rejected; TLS verification is always on with
+the default context (minimum TLS 1.2, optional `sinks.http.ca_file` for
+private CAs) and cannot be disabled; redirects are never followed (3xx =
+permanent error); and the token is absent from logs, exceptions,
+`repr()`/`str()` of sink/config, metrics, and ECS events (redacting dict +
+dedicated `__repr__`).
+
 **Out of scope.** Application-layer (L7) inspection, peer authentication,
 anti-spoofing beyond directional policy, exactly-once telemetry, clustered
 HA, and OS/kernel-level attacks by a co-tenant with root.

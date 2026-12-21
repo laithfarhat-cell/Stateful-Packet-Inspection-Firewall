@@ -291,6 +291,21 @@ sinks:
   without the sink.
 * **Token from env only**: `SPI_SPECTRA_TOKEN` is sent as a bearer token and
   is never logged; the schema **rejects** a `token` key in `rules.yaml`.
+* **SEC-4 — no cleartext credentials**: when a token is configured the sink
+  URL must be `https://`. The only exception is **loopback**
+  (`127.0.0.0/8`, `::1`, `localhost` — the host is *resolved* and checked,
+  not string-matched). The explicit opt-out `--sink-allow-insecure-http`
+  permits a remote `http://` collector and logs a warning; without a token,
+  plain `http://` stays allowed. URLs containing userinfo
+  (`https://user:pass@host`) are rejected outright.
+* **TLS verification is always on** (Python's default context, minimum
+  TLS 1.2) and can never be disabled; for a private-CA collector set
+  `sinks.http.ca_file` to the CA bundle.
+* **No redirect following**: a 3xx response is a permanent error
+  (sink disabled, `stream="http_disabled"`) — following it would resend the
+  Authorization header to wherever `Location` points.
+* The token never appears in logs, exception messages, `repr()`/`str()` of
+  the sink or the resolved config, metrics, or ECS events.
 * **CLI**: `--sink-http URL` overrides `sinks.http.url` (tuning keys from
   `rules.yaml` are kept). URL precedence: CLI > `rules.yaml` > `SPI_SPECTRA_URL`.
 * **Delivery** is at-most-once: batches (gzip JSON array of the existing ECS
@@ -298,6 +313,11 @@ sinks:
   then drop + `spi_eventlog_events{stream="http_dropped"}`; HTTP 4xx except
   429 disables the sink until restart (`stream="http_disabled"`, one log line);
   429/5xx are retried. The packet path never blocks on the sink.
+
+**Migration note (SEC-4):** a remote `http://` sink *with* a token now
+refuses to start with a clear error. Either move the collector to
+`https://`, or (lab/testing only) pass `--sink-allow-insecure-http`. Loopback
+http sinks and token-less remote http sinks are unchanged.
 * `EventLog.close()` flushes the local file first, then best-effort flushes
   the sink queue on shutdown.
 
