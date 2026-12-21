@@ -231,7 +231,7 @@ def test_schema_rejects_token_key(tmp_path):
         "sinks:\n"
         "  http:\n"
         "    url: http://127.0.0.1:9/ingest\n"
-        "    token: supersecret\n")
+        "    token: supersecret\n", encoding="utf-8")
     with pytest.raises(RuleValidationError, match="SPI_SPECTRA_TOKEN"):
         RuleEngine.from_file(cfg)
 
@@ -242,7 +242,7 @@ def test_schema_rejects_non_http_url(tmp_path):
         "default_policy: DROP\n"
         "sinks:\n"
         "  http:\n"
-        "    url: ftp://collector.example/ingest\n")
+        "    url: ftp://collector.example/ingest\n", encoding="utf-8")
     with pytest.raises(RuleValidationError, match="http"):
         RuleEngine.from_file(cfg)
 
@@ -254,7 +254,7 @@ def test_schema_rejects_unknown_sink_key(tmp_path):
         "sinks:\n"
         "  http:\n"
         "    url: http://127.0.0.1:9/ingest\n"
-        "    batch_size: 10\n")
+        "    batch_size: 10\n", encoding="utf-8")
     with pytest.raises(RuleValidationError, match="batch_size"):
         RuleEngine.from_file(cfg)
 
@@ -269,7 +269,7 @@ def test_schema_accepts_valid_sink_block(tmp_path):
         "    batch_events: 100\n"
         "    batch_seconds: 0.5\n"
         "    queue_size: 128\n"
-        "    timeout_seconds: 3\n")
+        "    timeout_seconds: 3\n", encoding="utf-8")
     engine = RuleEngine.from_file(cfg)
     http = engine.sinks["http"]
     assert http["url"] == "https://spectra.example/api/v1/ingest"
@@ -311,7 +311,7 @@ def test_token_sent_as_bearer_and_never_in_events(tmp_path, stub):
     log.close()   # closes file AND sink -> delivery completed
     assert wait_until(lambda: stub.request_count >= 1)
     assert stub.auth_headers[0] == "Bearer sekret-token"
-    assert "sekret-token" not in (tmp_path / "e.jsonl").read_text()
+    assert "sekret-token" not in (tmp_path / "e.jsonl").read_text(encoding="utf-8")
     # Events arrive as the existing ECS documents (no new schema).
     first = stub.all_events()[0]
     assert first["event"]["action"] == "drop"

@@ -30,7 +30,7 @@ def make_fw(tmp_path, rules_yaml=None):
     if rules_yaml is not None:
         cfg = tmp_path / "rules.yaml"
         cfg.parent.mkdir(parents=True, exist_ok=True)
-        cfg.write_text(rules_yaml)
+        cfg.write_text(rules_yaml, encoding="utf-8")
         engine = RuleEngine.from_file(cfg)
     else:
         engine = RuleEngine([], "ACCEPT")

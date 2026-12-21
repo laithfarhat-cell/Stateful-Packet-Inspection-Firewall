@@ -110,11 +110,11 @@ def test_sigterm_runs_finally_and_exits_zero(tmp_path):
         "from core.lifecycle import install_exit_handlers\n"
         "install_exit_handlers()\n"
         "try:\n"
-        "    open(sys.argv[1], 'w').write('started')\n"
+        "    open(sys.argv[1], 'w', encoding='utf-8').write('started')\n"
         "    while True:\n"
         "        time.sleep(0.05)\n"
         "finally:\n"
-        "    open(sys.argv[1] + '.flushed', 'w').write('flushed')\n"
+        "    open(sys.argv[1] + '.flushed', 'w', encoding='utf-8').write('flushed')\n"
     )
     proc = subprocess.Popen([sys.executable, "-c", script, str(marker)],
                             cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

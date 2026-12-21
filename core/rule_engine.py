@@ -465,7 +465,16 @@ class RuleEngine:
             raise RuleValidationError(
                 f"{path}: rules file is {size} bytes, which exceeds the "
                 f"5 MB limit (max_rules_file_bytes={MAX_RULES_FILE_BYTES})")
-        text = path.read_text()
+        # A3: utf-8-sig strips a Windows-editor BOM (otherwise the first
+        # key decodes as "ï»¿default_policy" under cp1252); a decode
+        # failure becomes a clean RuleValidationError naming the file and
+        # the byte offset of the offending byte -- never a traceback.
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise RuleValidationError(
+                f"{path}: not valid UTF-8 at byte offset {exc.start}: "
+                f"{exc.reason}") from None
         try:
             data = yaml.safe_load(text)
         except yaml.YAMLError as exc:

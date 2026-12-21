@@ -33,7 +33,7 @@ def wire(pkt):
 def make_fw(tmp_path, *, rules_yaml=None, scan=None, limits=None):
     if rules_yaml is not None:
         cfg = tmp_path / "rules.yaml"
-        cfg.write_text(rules_yaml)
+        cfg.write_text(rules_yaml, encoding="utf-8")
         engine = RuleEngine.from_file(cfg)
     else:
         engine = RuleEngine([], "ACCEPT", scan=scan, limits=limits)

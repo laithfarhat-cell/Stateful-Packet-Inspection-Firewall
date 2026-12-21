@@ -11,7 +11,6 @@ import http.client
 import socket
 import ssl
 import threading
-import urllib.error
 import urllib.request
 
 import pytest
@@ -180,7 +179,7 @@ def test_rules_schema_rejects_metrics_token(tmp_path):
         "metrics:\n"
         "  host: 0.0.0.0\n"
         "  port: 9100\n"
-        "  token: supersecret\n")
+        "  token: supersecret\n", encoding="utf-8")
     with pytest.raises(RuleValidationError, match="token"):
         RuleEngine.from_file(cfg)
 
@@ -191,7 +190,7 @@ def test_rules_metrics_host_port_parsed(tmp_path):
         "default_policy: ACCEPT\n"
         "metrics:\n"
         "  host: 127.0.0.1\n"
-        "  port: 9100\n")
+        "  port: 9100\n", encoding="utf-8")
     engine = RuleEngine.from_file(cfg)
     assert engine.metrics_config == {"host": "127.0.0.1", "port": 9100}
 

@@ -46,7 +46,7 @@ def new_syn(port=80, src_port=40001):
 
 def test_reload_swaps_rules_and_keeps_flows(tmp_path):
     rules_path = tmp_path / "rules.yaml"
-    rules_path.write_text(ALLOW_HTTP)
+    rules_path.write_text(ALLOW_HTTP, encoding="utf-8")
     fw = PacketInterceptor(RuleEngine.from_file(rules_path),
                            event_path=tmp_path / "events.json")
     handshake(fw)
@@ -66,13 +66,13 @@ def test_reload_swaps_rules_and_keeps_flows(tmp_path):
 
 def _write(tmp_path, text):
     path = tmp_path / "rules.yaml"
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     return path
 
 
 def test_watcher_keeps_old_rules_on_invalid_file(tmp_path):
     rules_path = tmp_path / "rules.yaml"
-    rules_path.write_text(ALLOW_HTTP)
+    rules_path.write_text(ALLOW_HTTP, encoding="utf-8")
     fw = PacketInterceptor(RuleEngine.from_file(rules_path),
                            event_path=tmp_path / "events.json")
     watcher = RuleWatcher(rules_path, fw)
@@ -80,7 +80,7 @@ def test_watcher_keeps_old_rules_on_invalid_file(tmp_path):
     engine_before = fw.rules
 
     # Break the file: unknown key -> validation error.
-    rules_path.write_text("default_policy: DROP\nrulez: []\n")
+    rules_path.write_text("default_policy: DROP\nrulez: []\n", encoding="utf-8")
     assert watcher.check_once() == "error"
     assert fw.rules is engine_before, "invalid reload must keep the old rules"
     assert fw.inspect(new_syn(src_port=40002))["verdict"] == "ACCEPT", "old rules still active"
@@ -90,12 +90,12 @@ def test_watcher_keeps_old_rules_on_invalid_file(tmp_path):
 
 def test_watcher_reloads_on_valid_change(tmp_path):
     rules_path = tmp_path / "rules.yaml"
-    rules_path.write_text(ALLOW_HTTP)
+    rules_path.write_text(ALLOW_HTTP, encoding="utf-8")
     fw = PacketInterceptor(RuleEngine.from_file(rules_path),
                            event_path=tmp_path / "events.json")
     watcher = RuleWatcher(rules_path, fw)
     assert watcher.check_once() is None  # no change yet
-    rules_path.write_text(DENY)
+    rules_path.write_text(DENY, encoding="utf-8")
     assert watcher.check_once() == "reloaded"
     assert fw.inspect(new_syn(port=80))["verdict"] == "DROP"
     assert any(e.get("event") == "rules_reloaded" for e in fw.events)
@@ -103,7 +103,7 @@ def test_watcher_reloads_on_valid_change(tmp_path):
 
 def test_cli_overrides_survive_reload(tmp_path):
     rules_path = tmp_path / "rules.yaml"
-    rules_path.write_text(DENY)
+    rules_path.write_text(DENY, encoding="utf-8")
     fw = PacketInterceptor(RuleEngine.from_file(rules_path),
                            event_path=tmp_path / "events.json",
                            internal_networks=["192.0.2.0/24"], tcp_loose=True)

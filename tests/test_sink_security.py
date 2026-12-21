@@ -163,7 +163,7 @@ def test_ca_file_key_accepted_in_rules(tmp_path):
         "sinks:\n"
         "  http:\n"
         "    url: https://collector.example/ingest\n"
-        "    ca_file: /etc/ssl/private-collector-ca.pem\n")
+        "    ca_file: /etc/ssl/private-collector-ca.pem\n", encoding="utf-8")
     engine = RuleEngine.from_file(cfg)
     assert engine.sinks["http"]["ca_file"] == \
         "/etc/ssl/private-collector-ca.pem"

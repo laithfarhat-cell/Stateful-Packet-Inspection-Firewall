@@ -116,16 +116,16 @@ def test_scan_detection_disabled(tmp_path):
 
 def test_scan_config_validation(tmp_path):
     path = tmp_path / "bad.yaml"
-    path.write_text("default_policy: DROP\nscan_detection:\n  window_secondz: 5\nrules: []\n")
+    path.write_text("default_policy: DROP\nscan_detection:\n  window_secondz: 5\nrules: []\n", encoding="utf-8")
     with pytest.raises(RuleValidationError) as exc:
         RuleEngine.from_file(path)
     assert "window_secondz" in str(exc.value)
 
-    path.write_text("default_policy: DROP\nscan_detection:\n  distinct_ports: 0\nrules: []\n")
+    path.write_text("default_policy: DROP\nscan_detection:\n  distinct_ports: 0\nrules: []\n", encoding="utf-8")
     with pytest.raises(RuleValidationError):
         RuleEngine.from_file(path)
 
-    path.write_text("default_policy: DROP\nscan_detection:\n  distinct_ports: 10\nrules: []\n")
+    path.write_text("default_policy: DROP\nscan_detection:\n  distinct_ports: 10\nrules: []\n", encoding="utf-8")
     engine = RuleEngine.from_file(path)
     assert engine.scan.window_seconds == 10.0  # default window
     assert engine.scan.distinct_ports == 10

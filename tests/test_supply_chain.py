@@ -12,14 +12,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _extra(name: str) -> str:
-    text = (ROOT / "pyproject.toml").read_text()
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     match = re.search(rf"{name}\s*=\s*\[(.*?)\]", text, re.S)
     assert match, f"[project.optional-dependencies] {name} extra not found"
     return match.group(1)
 
 
 def _ci() -> str:
-    return (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    return (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
 
 def test_ci_has_dependency_audit_job():
@@ -55,7 +55,7 @@ def test_pytest_bound_includes_security_fix():
     assert bound, "pytest missing from the test extra"
     assert any(re.search(r">=\s*9\.0\.3", dep) for dep in bound), (
         f"pytest bound must include the security fix 9.0.3, got: {bound}")
-    req = (ROOT / "requirements.txt").read_text()
+    req = (ROOT / "requirements.txt").read_text(encoding="utf-8")
     line = [l for l in req.splitlines() if l.startswith("pytest")]
     assert line and re.search(r">=\s*9\.0\.3", line[0]), (
         f"requirements.txt pytest line must include the fix, got: {line}")
@@ -64,7 +64,7 @@ def test_pytest_bound_includes_security_fix():
 def test_sbom_required_components_covered_by_metadata():
     """The SBOM acceptance list (scapy/PyYAML/rich/hypothesis/pytest) must be
     installable purely from pyproject metadata."""
-    base = (ROOT / "pyproject.toml").read_text()
+    base = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     deps = base[base.index("dependencies ="):base.index("[project.scripts]")]
     for pkg in ("scapy", "PyYAML", "rich"):
         assert pkg in deps, f"{pkg} missing from base dependencies"
