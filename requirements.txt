@@ -3,5 +3,5 @@ PyYAML>=6.0,<7
 rich>=13.7,<15
 pytest>=9.0.3,<10
 hypothesis>=6.0,<7
-cryptography>=44.0,<48
+cryptography>=50.0,<52
 # Optional live Linux mode: install NetfilterQueue>=1.1 with libnetfilter_queue-dev and Python headers.
