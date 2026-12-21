@@ -10,7 +10,6 @@ timeout, header cap, no server version disclosure).
 import http.client
 import socket
 import ssl
-import subprocess
 import threading
 import urllib.error
 import urllib.request
@@ -221,45 +220,27 @@ def test_no_raw_ip_or_port_in_metric_labels():
 
 
 # ----------------------------------------------------------------------- TLS
-
-def _have_openssl():
-    try:
-        subprocess.run(["openssl", "version"], check=True,
-                       capture_output=True, timeout=10)
-        return True
-    except Exception:
-        return False
+# A2: certificates come from the shared in-process tls_pki fixture
+# (tests/conftest.py) -- no external openssl binary, no skips, and the
+# client trusts the CA only (never the leaf), which is exactly what
+# Python 3.14's strict verification demands.
 
 
-@pytest.mark.skipif(not _have_openssl(), reason="openssl not available")
-def test_tls_metrics_roundtrip(tmp_path, metrics_server):
-    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
-    subprocess.run(
-        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-         "-keyout", str(key), "-out", str(cert), "-days", "1",
-         "-subj", "/CN=localhost",
-         "-addext", "subjectAltName = IP:127.0.0.1, DNS:localhost"],
-        check=True, capture_output=True, timeout=60)
-    server = metrics_server(tls_cert=str(cert), tls_key=str(key))
+def test_tls_metrics_roundtrip(tls_pki, metrics_server):
+    server = metrics_server(tls_cert=str(tls_pki.leaf_pem),
+                            tls_key=str(tls_pki.leaf_key_pem))
     assert server.tls_context.minimum_version == ssl.TLSVersion.TLSv1_2
     ctx = ssl.create_default_context()
-    ctx.load_verify_locations(str(cert))
+    ctx.load_verify_locations(str(tls_pki.ca_pem))   # CA only, not the leaf
     url = f"https://127.0.0.1:{server.server_address[1]}/metrics"
     with urllib.request.urlopen(url, timeout=5, context=ctx) as resp:
         assert resp.status == 200
         assert b"spi_" in resp.read()
 
 
-@pytest.mark.skipif(not _have_openssl(), reason="openssl not available")
-def test_tls_client_below_1_2_rejected(tmp_path, metrics_server):
-    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
-    subprocess.run(
-        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-         "-keyout", str(key), "-out", str(cert), "-days", "1",
-         "-subj", "/CN=localhost",
-         "-addext", "subjectAltName = IP:127.0.0.1, DNS:localhost"],
-        check=True, capture_output=True, timeout=60)
-    server = metrics_server(tls_cert=str(cert), tls_key=str(key))
+def test_tls_client_below_1_2_rejected(tls_pki, metrics_server):
+    server = metrics_server(tls_cert=str(tls_pki.leaf_pem),
+                            tls_key=str(tls_pki.leaf_key_pem))
     old = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     old.check_hostname = False
     old.verify_mode = ssl.CERT_NONE

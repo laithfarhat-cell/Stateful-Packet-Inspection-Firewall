@@ -8,6 +8,8 @@ the default context (minimum TLS 1.2), and the token must never appear in
 logs, exceptions, repr()/str() of the sink or config, metrics, or events.
 """
 import logging
+import socket
+import ssl
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -99,12 +101,52 @@ def test_direct_sink_allow_insecure_warns(caplog):
 
 # ------------------------------------------------------------- TLS defaults
 
-def test_ssl_context_verifies_by_default():
+def _handshake(server_ctx, client_ctx, server_hostname="localhost"):
+    """One-shot TLS handshake over loopback; returns the client's view."""
+    lsock = socket.socket()
+    lsock.bind(("127.0.0.1", 0))
+    lsock.listen(1)
+    port = lsock.getsockname()[1]
+    outcome = {}
+
+    def _serve():
+        try:
+            conn, _ = lsock.accept()
+            with server_ctx.wrap_socket(conn, server_side=True):
+                outcome["served"] = True
+        except Exception as exc:               # noqa: BLE001
+            outcome["error"] = repr(exc)
+        finally:
+            lsock.close()
+
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+    with client_ctx.wrap_socket(
+            socket.create_connection(("127.0.0.1", port), timeout=5),
+            server_hostname=server_hostname) as conn:
+        peer = conn.getpeercert()
+    thread.join(timeout=5)
+    return peer, outcome
+
+
+def test_ssl_context_verifies_by_default(tls_pki):
     from core.sink import _ssl_context
     ctx = _ssl_context()
-    assert ctx.verify_mode == __import__("ssl").CERT_REQUIRED
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
     assert ctx.check_hostname is True
-    assert ctx.minimum_version == __import__("ssl").TLSVersion.TLSv1_2
+    assert ctx.minimum_version == ssl.TLSVersion.TLSv1_2
+
+    # A2: the context really verifies -- trusting only the fixture CA it
+    # accepts the CA-signed leaf...
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(str(tls_pki.leaf_pem),
+                               str(tls_pki.leaf_key_pem))
+    peer, outcome = _handshake(server_ctx, _ssl_context(str(tls_pki.ca_pem)))
+    assert "served" in outcome, outcome
+    assert peer and peer.get("subjectAltName"), "client must see the chain"
+    # ...while the DEFAULT trust store (no ca_file) rejects the same leaf.
+    with pytest.raises(Exception):
+        _handshake(server_ctx, _ssl_context())
 
 
 def test_ssl_context_bad_ca_file_clear_error():
@@ -132,7 +174,7 @@ def test_ca_file_key_accepted_in_rules(tmp_path):
 class _Recorder:
     """Tiny loopback HTTP server recording method/path/headers/body."""
 
-    def __init__(self, respond=200, location=None):
+    def __init__(self, respond=200, location=None, tls_context=None):
         self.requests = []
         recorder = self
 
@@ -161,13 +203,19 @@ class _Recorder:
                 return
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        if tls_context is not None:
+            # A2: TLS termination with the tls_pki leaf before serving.
+            self.server.socket = tls_context.wrap_socket(
+                self.server.socket, server_side=True)
         thread = threading.Thread(target=self.server.serve_forever,
                                   daemon=True)
         thread.start()
 
     @property
     def url(self):
-        return f"http://127.0.0.1:{self.server.server_address[1]}/v1/ingest"
+        scheme = "https" if isinstance(self.server.socket, ssl.SSLSocket) \
+            else "http"
+        return f"{scheme}://127.0.0.1:{self.server.server_address[1]}/v1/ingest"
 
     def close(self):
         self.server.shutdown()
@@ -262,3 +310,59 @@ def test_token_never_in_exception_text():
     for record in records:
         assert TOKEN not in record.getMessage()
     assert TOKEN not in repr(sink) and TOKEN not in str(sink)
+
+
+# ------------------------------------------------- A2: sink TLS delivery
+
+def test_sink_tls_delivery_with_ca_file(tls_pki):
+    """An https sink trusts the collector only through ``ca_file``.
+
+    With the fixture CA the batch is delivered over verified TLS; with the
+    default trust store the private-CA leaf is rejected and the batch is
+    dropped -- never re-sent over cleartext (SEC-4).
+    """
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(str(tls_pki.leaf_pem),
+                               str(tls_pki.leaf_key_pem))
+    server = _Recorder(200, tls_context=server_ctx)
+    try:
+        # (a) ca_file = fixture CA -> verified delivery.
+        metrics = Metrics()
+        sink = HttpEventSink(server.url, token=TOKEN,
+                             ca_file=str(tls_pki.ca_pem),
+                             batch_events=1, batch_seconds=0.05,
+                             attempts=1, timeout_seconds=5, metrics=metrics)
+        try:
+            sink.offer({"message": "tls-ca"})
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and not server.requests:
+                time.sleep(0.02)
+            assert server.requests, "collector must receive the batch"
+            headers = {k.lower(): v for k, v in
+                       server.requests[0]["headers"].items()}
+            assert headers.get("authorization") == f"Bearer {TOKEN}"
+            assert 'stream="http_sent"' in metrics.render()
+        finally:
+            sink.close(timeout=5)
+
+        # (b) default trust store -> verification fails, batch dropped,
+        #     and the collector sees NOTHING new (no cleartext fallback).
+        metrics2 = Metrics()
+        sink2 = HttpEventSink(server.url, token=TOKEN,
+                              batch_events=1, batch_seconds=0.05,
+                              attempts=1, timeout_seconds=5, metrics=metrics2)
+        try:
+            sink2.offer({"message": "tls-no-ca"})
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and \
+                    'stream="http_dropped"' not in metrics2.render():
+                time.sleep(0.02)
+            assert 'stream="http_dropped"' in metrics2.render(), \
+                "untrusted CA must cause a drop, not a silent retry loop"
+            assert 'stream="http_sent"' not in metrics2.render()
+            assert len(server.requests) == 1, \
+                "the unverified attempt must never reach the collector"
+        finally:
+            sink2.close(timeout=5)
+    finally:
+        server.close()
