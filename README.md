@@ -41,7 +41,7 @@ python main.py [--mode replay|live|dashboard] [--pcap FILE]
 * `--tcp-loose` enables mid-stream pickup of in-flight TCP flows (see Policy below).
 * `--queue-direction N=DIRECTION` (repeatable) pins the direction of packets arriving on live-mode queue `N`, e.g. `--queue-direction 0=INPUT --queue-direction 2=FORWARD` to match the chains used by `scripts/setup_iptables.sh`.
 * `--mode dashboard` prints an updating Rich conntrack view; `--once` renders a snapshot. `--dashboard` can show a snapshot after replay.
-* Dropped packets are appended as one JSON object per line to `firewall_events.json` (or `--events`). Reasons include `INVALID_FLAGS`, `OUT_OF_STATE`, `SEQ_OUT_OF_WINDOW`, `POLICY_DEFAULT_DENY`, `FRAGMENT_UNSUPPORTED`, `MALFORMED_PACKET`, `HALF_OPEN_LIMIT`, `TABLE_FULL`, `RATE_LIMITED`, `SOURCE_BLOCKED`, `INTERNAL_ERROR`, and `LOG_RATE_LIMITED` (event-log summaries). ICMP drop events log `icmp_type`, `icmp_code` and `icmp_id` instead of null ports.
+* Dropped packets are appended as one JSON object per line to `firewall_events.json` (or `--events`). Reasons include `INVALID_FLAGS`, `OUT_OF_STATE`, `SEQ_OUT_OF_WINDOW`, `RST_NOT_EXACT`, `BAD_CHECKSUM`, `IPV6_RH0`, `IPV6_ROUTING_HEADER`, `IPV6_EXT_CHAIN_TOO_LONG`, `IPV6_EXT_ORDER`, `IPV4_SOURCE_ROUTE`, `POLICY_DEFAULT_DENY`, `FRAGMENT_UNSUPPORTED`, `MALFORMED_PACKET`, `HALF_OPEN_LIMIT`, `TABLE_FULL`, `RATE_LIMITED`, `SOURCE_BLOCKED`, `INTERNAL_ERROR`, and `LOG_RATE_LIMITED` (event-log summaries). ICMP drop events log `icmp_type`, `icmp_code` and `icmp_id` instead of null ports.
 
 ## Policy
 
@@ -98,6 +98,92 @@ Non-first IP fragments (no transport header) are dropped with the explicit reaso
 `FRAGMENT_UNSUPPORTED`, never silently as `MALFORMED_PACKET`. First fragments are
 processed normally; this implementation does not reassemble, so fragmented flows are
 partially tracked -- see "Known limitations".
+
+### IPv6 extension headers and IPv4 source routing (`ipv6_routing_header`, `ipv4_source_route`)
+
+Every packet's IPv6 extension-header chain (and IPv4 record/strict/loose
+source-route options) is inspected on raw wire bytes **before** the
+checksum gate and before any state change. Both checks are side-effect-free
+static policy, so they run first on the packet path and yield their own
+drop reasons instead of `BAD_CHECKSUM` when a packet violates both.
+
+```yaml
+ipv6_routing_header:
+  allow_types: [2,3,4]    # default [] -- every routing header denied
+ipv4_source_route: drop   # drop (default) | allow
+```
+
+* **Chain limits.** More than 8 extension headers, or more than 512 bytes
+  of extension headers, drops with `IPV6_EXT_CHAIN_TOO_LONG`. A
+  Hop-by-Hop header anywhere but first drops with `IPV6_EXT_ORDER`
+  (RFC 8200 §3).
+* **Routing headers.** Type 0 (RH0, RFC 5095) and type 1 (Nimrod) always
+  drop with `IPV6_RH0` / `IPV6_ROUTING_HEADER` -- the schema refuses an
+  `allow_types` entry for them. Types 2, 3, and 4 are denied by default
+  (`IPV6_ROUTING_HEADER`) and only pass when listed in
+  `ipv6_routing_header.allow_types` (any other type is refused at load).
+  A permitted routing-header packet continues through the normal
+  checksum gate and rule evaluation.
+* **IPv4 source routing.** LSRR (131), SSRR (137), and RR (7) options
+  drop with `IPV4_SOURCE_ROUTE` by default; `ipv4_source_route: allow`
+  disables that drop (the checksum gate still validates them).
+* **Address choice after a permitted routing header.** The firewall does
+  **not** emulate routing-header processing: it never rewrites the
+  destination to the next segment. Classification and matching always
+  use the destination address carried in the IPv6 header.
+
+**Migration note (SEC-5):** previously these packets were evaluated as if
+no routing header or source-route option existed. The new defaults deny
+them (`IPV6_RH0`, `IPV6_ROUTING_HEADER`, `IPV4_SOURCE_ROUTE`); set
+`ipv6_routing_header.allow_types` / `ipv4_source_route: allow` explicitly
+to keep old captures flowing.
+
+### Checksum validation (`checksum_validation`) and RST policy (`rst_policy`)
+
+Every packet's wire checksums (IPv4 header, TCP, UDP, ICMP/ICMPv6 with the
+correct pseudo-header) are verified **before** any conntrack lookup, FSM
+transition, window update, scan-detection counting, or rate-limit token is
+touched. A failure drops the packet with reason `BAD_CHECKSUM`, changes no
+state, increments `spi_checksum_failures_total{protocol=...}`, and is written
+to the rate-limited event log (a checksum flood cannot fill the disk).
+
+```yaml
+checksum_validation: strict   # strict (default) | skip_local | off
+rst_policy: rfc5961           # rfc5961 (default) | permissive | strict
+```
+
+* `strict` validates every packet. IPv4 UDP checksum `0` means "not computed"
+  and is accepted (RFC 768); IPv6 UDP checksum `0` is invalid (RFC 8200 §8.1)
+  and dropped.
+* `skip_local` skips validation only for packets pinned to the **OUTPUT**
+  queue (`--queue-direction N=OUTPUT`, matching the output-chain queue of
+  `scripts/setup_iptables.sh`), because locally generated packets may carry
+  the kernel's `CHECKSUM_PARTIAL` offload marker instead of a final checksum.
+  All other hooks keep validating. (Offload behavior on a real NIC is
+  NOT verified in this repository's sandbox -- see docs/BASELINE.md.)
+* `off` disables the gate entirely and **re-opens the SEC-1 insertion
+  attack** (a forged RST with a bad checksum tears down a real connection).
+  Only for debugging.
+
+`rst_policy` governs in-window-but-not-exact TCP segments (RFC 5961):
+
+* `rfc5961` (default): an RST whose `seq` is inside the window but is not
+  exactly the next expected sequence is passed through with **no state
+  change** -- the receiving host challenge-ACKs it (§3.2), so a forged RST
+  cannot desynchronize the firewall (reason `RST_NOT_EXACT` when dropped
+  instead). An in-window non-exact SYN on an established flow likewise never
+  re-baselines firewall state (§4).
+* `permissive`: legacy behavior (pre-SEC-1) -- any in-window RST tears the
+  flow down. Use only when replaying old captures that depend on it.
+* `strict`: drop in-window non-exact RSTs with reason `RST_NOT_EXACT`.
+
+**Migration note (SEC-1/SEC-2):** the defaults changed from "accept anything"
+to `checksum_validation: strict` + `rst_policy: rfc5961`. Valid checksums and
+exact-sequence RSTs behave exactly as before. If a legacy capture relies on
+loose RST teardown, set `rst_policy: permissive`; if locally generated
+traffic on your OUTPUT queue fails validation because of NIC checksum
+offload, set `checksum_validation: skip_local` (or fix the offload
+pass-through in `scripts/setup_iptables.sh`) rather than `off`.
 
 ### Port-scan detection (`scan_detection`)
 
@@ -163,7 +249,55 @@ flows are not installed. Useful to rehearse a policy against production traffic.
 ### Metrics (`--metrics-port`)
 
 `--metrics-port 9090` serves Prometheus text format at `GET /metrics` (and
-`GET /healthz`) on `0.0.0.0`. Families:
+`GET /healthz`). **SEC-3 hardening:**
+
+* **Default bind is `127.0.0.1`.** Override with `--metrics-host` or
+  rules.yaml `metrics: {host: ..., port: ...}` (the schema rejects a
+  `metrics.token` key -- secrets belong in the environment only).
+* **A non-loopback bind requires a bearer token** from the
+  `SPI_METRICS_TOKEN` environment variable; otherwise the server *refuses to
+  start*. The explicit opt-out `--insecure-metrics` starts it anyway and
+  logs a prominent warning at startup and hourly (do not use it on a
+  reachable network). Whenever a token is configured it is required for
+  `/metrics` (`Authorization: Bearer ...`, compared with
+  `hmac.compare_digest`; failures get an empty `401`).
+* `/healthz` stays unauthenticated with the exact body `ok` -- no metrics,
+  versions, or configuration.
+* Optional TLS: `--metrics-tls-cert` + `--metrics-tls-key` (PEM pair,
+  minimum TLS 1.2).
+* Handler hardening: GET only (other methods `405`), 5 s socket timeout,
+  capped header sizes (`431`), request bodies ignored, no `Server` version
+  header, quiet logging.
+* No metric label contains raw IPs or ports (labels are verdict, reason,
+  rule index, state, stream, protocol, and histogram buckets only).
+
+Prometheus scrape example with bearer auth and TLS:
+
+```yaml
+scrape_configs:
+  - job_name: spi-firewall
+    scheme: https
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/spi_metrics_token
+    tls_config:
+      ca_file: /etc/prometheus/spi_metrics_ca.pem   # or the server cert
+      server_name: firewall.example
+    static_configs:
+      - targets: ["firewall.example:9090"]
+```
+
+For the default loopback HTTP bind use `targets: ["127.0.0.1:9090"]` with no
+`authorization`/`scheme` blocks.
+
+**Migration note (SEC-3):** the default bind changed from `0.0.0.0` (open,
+unauthenticated) to `127.0.0.1`. Local scrapers are unaffected. Remote
+scraping now needs `SPI_METRICS_TOKEN` in the service environment plus an
+explicit `--metrics-host` (or rules.yaml `metrics.host`) -- or the
+discouraged `--insecure-metrics`. The container healthcheck keeps working
+because it probes `127.0.0.1` from inside the container.
+
+Families:
 
 | Metric | Type | Labels |
 |--------|------|--------|
@@ -172,6 +306,7 @@ flows are not installed. Useful to rehearse a policy against production traffic.
 | `spi_conntrack_flows` | gauge | `state` |
 | `spi_conntrack_early_drops` | gauge | — |
 | `spi_eventlog_events` | counter | `stream` (written/suppressed/http_sent/http_dropped/http_disabled) |
+| `spi_checksum_failures_total` | counter | `protocol` (IPV4_HEADER/TCP/UDP/ICMP/ICMPV6) |
 | `spi_inspect_duration_seconds` | histogram | buckets 0.1 ms … 1 s |
 
 ### HTTP event sink (`sinks.http`)
@@ -195,6 +330,21 @@ sinks:
   without the sink.
 * **Token from env only**: `SPI_SPECTRA_TOKEN` is sent as a bearer token and
   is never logged; the schema **rejects** a `token` key in `rules.yaml`.
+* **SEC-4 — no cleartext credentials**: when a token is configured the sink
+  URL must be `https://`. The only exception is **loopback**
+  (`127.0.0.0/8`, `::1`, `localhost` — the host is *resolved* and checked,
+  not string-matched). The explicit opt-out `--sink-allow-insecure-http`
+  permits a remote `http://` collector and logs a warning; without a token,
+  plain `http://` stays allowed. URLs containing userinfo
+  (`https://user:pass@host`) are rejected outright.
+* **TLS verification is always on** (Python's default context, minimum
+  TLS 1.2) and can never be disabled; for a private-CA collector set
+  `sinks.http.ca_file` to the CA bundle.
+* **No redirect following**: a 3xx response is a permanent error
+  (sink disabled, `stream="http_disabled"`) — following it would resend the
+  Authorization header to wherever `Location` points.
+* The token never appears in logs, exception messages, `repr()`/`str()` of
+  the sink or the resolved config, metrics, or ECS events.
 * **CLI**: `--sink-http URL` overrides `sinks.http.url` (tuning keys from
   `rules.yaml` are kept). URL precedence: CLI > `rules.yaml` > `SPI_SPECTRA_URL`.
 * **Delivery** is at-most-once: batches (gzip JSON array of the existing ECS
@@ -202,6 +352,11 @@ sinks:
   then drop + `spi_eventlog_events{stream="http_dropped"}`; HTTP 4xx except
   429 disables the sink until restart (`stream="http_disabled"`, one log line);
   429/5xx are retried. The packet path never blocks on the sink.
+
+**Migration note (SEC-4):** a remote `http://` sink *with* a token now
+refuses to start with a clear error. Either move the collector to
+`https://`, or (lab/testing only) pass `--sink-allow-insecure-http`. Loopback
+http sinks and token-less remote http sinks are unchanged.
 * `EventLog.close()` flushes the local file first, then best-effort flushes
   the sink queue on shutdown.
 

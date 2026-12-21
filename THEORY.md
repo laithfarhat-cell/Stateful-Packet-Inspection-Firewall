@@ -49,6 +49,23 @@ A stateless ACL sees a packet header in isolation and may permit an ACK-looking 
 
 Offline replay and synthetic tests are deterministic and do not require privileges. Linux live mode requires root/CAP_NET_ADMIN, the `NFQUEUE` kernel feature, the Python NetfilterQueue binding, and explicit iptables rules. Once the queue is bound and the iptables rules are in place, the packet path only needs the already-open queue fd, so the process drops to an unprivileged account (`--drop-privileges`, default `nobody`) for the rest of its life — rule reloads, event logging, and metrics continue as that user (the events directory must be writable if rotation is enabled). SIGTERM/SIGINT are converted into a normal `SystemExit(0)` so cleanup runs — event log flushed, queue unbound, conntrack reaper stopped — instead of the default hard kill that would skip it. The queue callback blocks while parsing and inspecting; production deployments should size queues, define an explicit queue-bypass policy, monitor drops/latency, test IPv4 and IPv6 routes, and install fail-safe rules appropriate to the host. `scripts/setup_iptables.sh` creates a dedicated chain and has a matching teardown command; it is for disposable test hosts.
 
+## Wire-structure checks
+
+Before any state is read or written, each packet's byte-level structure is
+validated on the raw bytes: IP header and transport checksums (with the
+correct pseudo-header, including the source-routing final-destination
+rule), the IPv6 extension-header chain (max 8 headers, Hop-by-Hop first,
+RH0/Nimrod always denied, routing types 2/3/4 only via
+`ipv6_routing_header.allow_types`), and IPv4 LSRR/SSRR/RR options
+(`ipv4_source_route`, default drop). These checks are pure functions of
+the packet, so a violation drops with a specific reason
+(`BAD_CHECKSUM`, `IPV6_RH0`, `IPV6_ROUTING_HEADER`,
+`IPV6_EXT_CHAIN_TOO_LONG`, `IPV6_EXT_ORDER`, `IPV4_SOURCE_ROUTE`) and
+leaves conntrack, FSM, window, scan-detection, and rate-limit state
+untouched. The firewall does not emulate routing-header processing: a
+permitted RH packet is matched against rules using the destination
+address in the IPv6 header, never a rewritten next-segment address.
+
 ## Admission control (limits)
 
 Per-packet admission happens *before* policy evaluation and only for NEW flows:

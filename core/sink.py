@@ -18,10 +18,13 @@ Implements docs/HTTP-INGEST.md:
 from __future__ import annotations
 
 import gzip
+import ipaddress
 import json
 import logging
 import queue
 import random
+import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -36,21 +39,107 @@ logger = logging.getLogger(__name__)
 _ALLOWED_SCHEMES = ("http", "https")
 
 
-def _validate_url(url: str, where: str) -> str:
+def _is_loopback_url(parsed) -> bool:
+    """True when the URL host resolves ONLY to loopback addresses.
+
+    IP literals are checked directly; names are resolved via getaddrinfo
+    and every resulting address must be loopback -- a bare string match on
+    "localhost" is not enough (SEC-4).
+    """
+    host = parsed.hostname
+    if not host:
+        return False
+    try:
+        return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+    except ValueError:
+        pass
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, ValueError):
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        addr = info[4][0]
+        if not isinstance(addr, str):
+            return False
+        try:
+            if not ipaddress.ip_address(addr.split("%", 1)[0]).is_loopback:
+                return False
+        except ValueError:
+            return False
+    return True
+
+
+def _validate_url(url: str, where: str, *, token: Optional[str] = None,
+                  allow_insecure: bool = False) -> str:
     parsed = urlparse(str(url))
     if parsed.scheme not in _ALLOWED_SCHEMES or not parsed.netloc:
         raise ValueError(
             f"{where}: url must be an http(s) URL, got {url!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(
+            f"{where}: url must not contain userinfo (user:pass@host); "
+            "credentials belong in the SPI_SPECTRA_TOKEN environment "
+            "variable")
+    if token and parsed.scheme == "http" and not _is_loopback_url(parsed):
+        if not allow_insecure:
+            raise ValueError(
+                f"{where}: refusing to send the bearer token over cleartext "
+                f"http:// to {parsed.hostname!r} -- use https:// (or loopback), "
+                "or pass --sink-allow-insecure-http to override")
+        logger.warning(
+            "%s: sending the bearer token over cleartext http:// to %s "
+            "because --sink-allow-insecure-http was given", where,
+            parsed.hostname)
     return str(url)
 
 
+def _ssl_context(ca_file: Optional[str] = None) -> ssl.SSLContext:
+    """Client TLS context: verification always ON, minimum TLS 1.2."""
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    if ca_file:
+        try:
+            context.load_verify_locations(ca_file)
+        except (OSError, ssl.SSLError) as exc:
+            raise ValueError(
+                f"sink ca_file: cannot load {ca_file!r}: {exc}") from None
+    return context
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow 3xx: a redirect would leak the Authorization header."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # -> urllib raises HTTPError with the original code
+
+
+class _RedactingDict(dict):
+    """dict whose repr/str never expose the bearer token (SEC-4)."""
+
+    def __repr__(self) -> str:
+        return "{" + ", ".join(
+            f"{key!r}: {'***' if key == 'token' and val else val!r}"
+            for key, val in self.items()) + "}"
+
+    __str__ = __repr__
+
+
 def resolve_sink_config(engine_sinks: Optional[dict], cli_url: Optional[str] = None,
-                        env: Optional[Mapping[str, str]] = None) -> Optional[dict]:
+                        env: Optional[Mapping[str, str]] = None,
+                        allow_insecure: bool = False) -> Optional[dict]:
     """Merge sink settings: CLI --sink-http > rules.yaml sinks.http > SPI_SPECTRA_URL.
 
     Returns None when no URL is configured anywhere (sink OFF, behaviour
     identical to a build without the sink).  The token is read from the
     environment only -- never from rules.yaml (the schema rejects it).
+
+    SEC-4: with a token configured the URL must be https:// -- the sole
+    exception is loopback (resolved, not string-matched) -- unless
+    ``allow_insecure`` (--sink-allow-insecure-http) is set, which logs a
+    warning.  Userinfo URLs are always rejected.
     """
     import os
     source: Mapping[str, str] = os.environ if env is None else env
@@ -61,10 +150,13 @@ def resolve_sink_config(engine_sinks: Optional[dict], cli_url: Optional[str] = N
         cfg["url"] = (source.get("SPI_SPECTRA_URL") or "").strip() or None
     if not cfg.get("url"):
         return None
-    _validate_url(cfg["url"], "sink url")
     token = (source.get("SPI_SPECTRA_TOKEN") or "").strip()
+    _validate_url(cfg["url"], "sink url", token=token or None,
+                  allow_insecure=allow_insecure)
     cfg["token"] = token or None
-    return {"http": cfg}
+    if allow_insecure:
+        cfg["allow_insecure_http"] = True
+    return {"http": _RedactingDict(cfg)}
 
 
 class HttpEventSink:
@@ -79,8 +171,13 @@ class HttpEventSink:
                  sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic,
                  jitter: Callable[[], float] = random.random,
-                 autostart: bool = True):
-        _validate_url(url, "HttpEventSink")
+                 autostart: bool = True,
+                 ca_file: Optional[str] = None,
+                 allow_insecure_http: bool = False):
+        # SEC-4: token + cleartext remote http is refused unless explicitly
+        # allowed; userinfo URLs are always refused.
+        _validate_url(url, "HttpEventSink", token=token,
+                      allow_insecure=allow_insecure_http)
         self.url = url
         self.token = token
         self.batch_events = max(1, int(batch_events))
@@ -91,7 +188,16 @@ class HttpEventSink:
         self.backoff_max = float(backoff_max)
         self.queue_size = max(1, int(queue_size))
         self._metrics = metrics
-        self._opener = opener or urllib.request.urlopen
+        if opener is not None:
+            self._opener = opener
+        else:
+            # Never follow redirects (3xx would leak the bearer token) and
+            # always verify TLS with the default context (min TLS 1.2).
+            handlers: List = [_NoRedirect()]
+            if urlparse(url).scheme == "https":
+                handlers.append(
+                    urllib.request.HTTPSHandler(context=_ssl_context(ca_file)))
+            self._opener = urllib.request.build_opener(*handlers).open
         self._sleep = sleep
         self._clock = clock
         self._jitter = jitter
@@ -121,6 +227,12 @@ class HttpEventSink:
     def enabled(self) -> bool:
         with self._lock:
             return self._enabled
+
+    def __repr__(self) -> str:
+        # SEC-4: never expose the token value.
+        return (f"<HttpEventSink url={self.url!r} "
+                f"enabled={'true' if self.enabled else 'false'} "
+                f"token={'set' if self.token else 'none'}>")
 
     # -- hot-path entry ---------------------------------------------------
     def offer(self, obj: Dict) -> None:
@@ -179,8 +291,11 @@ class HttpEventSink:
             if status is not None and 200 <= status < 300:
                 self._count("http_sent", len(batch))
                 return
-            permanent = (status is not None and 400 <= status < 500
-                         and status != 429)
+            # SEC-4: 3xx is a permanent error -- following it would resend
+            # the Authorization header to wherever Location points.
+            permanent = (status is not None and (
+                300 <= status < 400 or
+                (400 <= status < 500 and status != 429)))
             if permanent:
                 self._disable(f"HTTP {status} from {self.url}")
                 self._count("http_dropped", len(batch))
