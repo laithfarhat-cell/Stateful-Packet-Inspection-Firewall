@@ -31,7 +31,11 @@ MAX_RULES = 1000
 # only come from the SPI_SPECTRA_TOKEN environment variable.
 ALLOWED_SINK_KEYS = {"url", "batch_events", "batch_seconds", "queue_size", "timeout_seconds"}
 
-ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks", "tcp_loose", "limits", "scan_detection", "sinks"}
+ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks", "tcp_loose", "limits",
+                    "scan_detection", "sinks", "checksum_validation", "rst_policy"}
+# SEC-1: checksum gate before any conntrack side effect; RFC 5961 RST policy.
+VALID_CHECKSUM_MODES = ("strict", "skip_local", "off")
+VALID_RST_POLICIES = ("rfc5961", "permissive", "strict")
 ALLOWED_SCAN_KEYS = {"window_seconds", "distinct_ports", "block_seconds"}
 ALLOWED_LIMIT_KEYS = {"max_flows", "max_half_open_per_source", "max_half_open_global", "rate_limit"}
 ALLOWED_RATE_KEYS = {"rate", "burst"}
@@ -297,12 +301,32 @@ def _parse_scan(data):
 class RuleEngine:
     def __init__(self, rules: Optional[Iterable[dict]] = None, default: str = "DROP",
                  internal_networks: Optional[Iterable[str]] = None, tcp_loose: bool = False,
-                 limits=None, scan=None, sinks=None):
+                 limits=None, scan=None, sinks=None,
+                 checksum_validation: Optional[str] = None,
+                 rst_policy: Optional[str] = None):
         default_u = str(default).upper()
         if default_u not in ALLOWED_ACTIONS:
             raise RuleValidationError(
                 f"default_policy: invalid policy {default!r} (expected ACCEPT or DROP)")
         self.default = default_u
+        # SEC-1: validate wire checksums before any state side effect.
+        # YAML 1.1 parses bare `off`/`on` as booleans -- map them to the
+        # equivalent modes so `checksum_validation: off` just works.
+        if isinstance(checksum_validation, bool):
+            checksum_validation = "strict" if checksum_validation else "off"
+        mode = "strict" if checksum_validation is None else str(checksum_validation).lower()
+        if mode not in VALID_CHECKSUM_MODES:
+            raise RuleValidationError(
+                "checksum_validation: invalid mode "
+                f"{checksum_validation!r} (expected one of {', '.join(VALID_CHECKSUM_MODES)})")
+        self.checksum_validation = mode
+        # SEC-1: RFC 5961 RST/SYN policy for in-window non-exact segments.
+        policy = "rfc5961" if rst_policy is None else str(rst_policy).lower()
+        if policy not in VALID_RST_POLICIES:
+            raise RuleValidationError(
+                "rst_policy: invalid policy "
+                f"{rst_policy!r} (expected one of {', '.join(VALID_RST_POLICIES)})")
+        self.rst_policy = policy
         rules = list(rules or [])
         # Validate with original indices, before sorting by priority.
         for i, rule in enumerate(rules):
@@ -370,7 +394,9 @@ class RuleEngine:
                 f"{path}: tcp_loose must be a boolean, got {tcp_loose!r}")
         return cls(rules, data.get("default_policy", "DROP"), nets, tcp_loose,
                    data.get("limits"), data.get("scan_detection"),
-                   data.get("sinks"))
+                   data.get("sinks"),
+                   checksum_validation=data.get("checksum_validation"),
+                   rst_policy=data.get("rst_policy"))
 
     @staticmethod
     def _port_match(rule_value, actual) -> bool:

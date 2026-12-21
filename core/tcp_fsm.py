@@ -82,7 +82,8 @@ FIN, SYN, RST, PSH, ACK, URG = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
 
 
 def inspect_tcp(flow: Optional[Flow], forward: bool, flags: int, seq: int, ack: int, window: int,
-                payload_len: int, now: float, wscale: Optional[int] = None) -> Inspection:
+                payload_len: int, now: float, wscale: Optional[int] = None,
+                rst_policy: str = "rfc5961") -> Inspection:
     anomaly = invalid_flags(flags)
     if anomaly: return Inspection(False, flow.state if flow else "CLOSED", anomaly)
     if flow is None:
@@ -112,6 +113,17 @@ def inspect_tcp(flow: Optional[Flow], forward: bool, flags: int, seq: int, ack: 
         expected = d.expected_seq
         if expected is None or not seq_in_window(seq, expected, max(scaled_window(peer), 1)):
             return Inspection(False, state, "SEQ_OUT_OF_WINDOW")
+        if seq != expected:
+            # SEC-1 / RFC 5961 §3.2: in-window but NOT the exact next sequence.
+            if rst_policy == "strict":
+                return Inspection(False, state, "RST_NOT_EXACT")
+            if rst_policy == "rfc5961":
+                # Default: pass through with NO state change -- the host
+                # challenge-ACKs (§3.2) and a forged RST cannot tear the
+                # connection down (Ptacek & Newsham insertion attack).
+                return Inspection(True, state, "",
+                                  "ESTABLISHED" if state == "ESTABLISHED" else "NEW")
+            # permissive: legacy in-window teardown (pre-SEC-1 behavior).
         d.state = peer.state = "CLOSED"
         flow.state = "CLOSED"
         return Inspection(True, "CLOSED", "", "ESTABLISHED")
@@ -145,6 +157,12 @@ def inspect_tcp(flow: Optional[Flow], forward: bool, flags: int, seq: int, ack: 
         expected = d.expected_seq
         if expected is not None and not seq_near(seq, expected, max(scaled_window(peer), 1)):
             return Inspection(False, state, "SEQ_OUT_OF_WINDOW")
+        if flags & SYN and rst_policy != "permissive" and expected is not None and seq != expected:
+            # SEC-1 / RFC 5961 §4: an in-window non-exact SYN on an
+            # established flow must NOT re-baseline firewall state.
+            # Pass it through untouched; the host treats it as a stray.
+            return Inspection(True, state, "",
+                              "ESTABLISHED" if state == "ESTABLISHED" else "NEW")
         if flags & ACK and peer.expected_seq is not None:
             tolerance = max(scaled_window(d), scaled_window(peer), 1)
             if not seq_near(ack, peer.expected_seq, tolerance):

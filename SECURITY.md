@@ -20,7 +20,27 @@ spoofable where the network permits, TCP/UDP/ICMP headers are attacker-
 controlled, and floods are expected. All parsing is defensive: malformed
 packets become `MALFORMED_PACKET` drops, non-first fragments are explicitly
 dropped (`FRAGMENT_UNSUPPORTED`), and limits (`max_flows`, half-open caps,
-rate buckets, scan detector) bound resource exhaustion. The HTTP collector is
+rate buckets, scan detector) bound resource exhaustion.
+
+*Insertion and desynchronization attacks (SEC-1/SEC-2, Ptacek & Newsham
+1998).* An attacker who can observe or guess a flow's 5-tuple and sequence
+numbers can inject forged segments. Two classes matter: (a) a forged segment
+with a deliberately bad checksum that the real host discards but a naive
+firewall accepts -- letting the firewall's state advance (or tear down) while
+the endpoints never see the packet, desynchronizing the two; (b) an in-window
+RST/SYN whose sequence is close to, but not exactly, the expected one.
+Mitigations, in order on the packet path: wire checksums (IPv4 header, TCP,
+UDP, ICMP/ICMPv6 with pseudo-headers) are validated on the raw bytes before
+*any* side effect -- conntrack lookup/create/delete, FSM transition, window
+update, scan-detection recording, or rate-limit token consumption -- and
+failures drop with `BAD_CHECKSUM` (config `checksum_validation`, default
+`strict`); non-exact in-window RSTs and SYNs never mutate state under the
+default `rst_policy: rfc5961` (RFC 5961 §3.2/§4 -- pass through for the
+host's challenge-ACK, or drop with `RST_NOT_EXACT` under `strict`).
+`checksum_validation: off` and `rst_policy: permissive` remove these
+protections and must be treated as debug-only.
+
+The HTTP collector is
 *untrusted for delivery guarantees*: it is reached over TLS with a bearer
 token (`SPI_SPECTRA_TOKEN`, env only), but delivery is at-most-once and the
 local JSONL file remains the system of record.

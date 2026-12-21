@@ -7,12 +7,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from .checksum import validate_ip_checksums
 from .conntrack import ConntrackTable
 from .eventlog import EventLog
 from .metrics import Metrics
 from .rule_engine import Limits
 from .scandet import ScanDetector
 from .tcp_fsm import ACK, RST, SYN, correlate_datagram, inspect_tcp
+
+# Lazy scapy layer classes for the SEC-1 checksum gate (populated on first use).
+_SCAPY_IP = None
+_SCAPY_IPV6 = None
 
 # ICMP error types that quote an original datagram (part 2.4): destination
 # unreachable, source quench, time exceeded, parameter problem; ICMPv6 adds
@@ -54,6 +59,9 @@ class PacketInterceptor:
         self._tcp_loose_override = tcp_loose is not None
         self.tcp_loose = bool(tcp_loose) if tcp_loose is not None \
             else bool(getattr(rules, "tcp_loose", False))
+        # SEC-1: checksum gate (strict|skip_local|off) and RFC 5961 RST policy.
+        self.checksum_validation = getattr(rules, "checksum_validation", "strict")
+        self.rst_policy = getattr(rules, "rst_policy", "rfc5961")
         # SYN-flood / table / rate limits (part 3), applied from the rules engine.
         self.limits = getattr(rules, "limits", None) or Limits()
         if self.limits.max_flows > 0:
@@ -232,12 +240,82 @@ class PacketInterceptor:
         else:
             p.update(inner_protocol="IP", inner_sport=0, inner_dport=0)
 
-    def inspect(self, packet, direction: Optional[str] = None) -> Dict[str, Any]:
+    def _wire_ip_bytes(self, packet, raw) -> Optional[bytes]:
+        """Wire bytes starting at the IP header, or None when not available.
+
+        ``raw`` (NFQUEUE payload) wins; dissected scapy packets expose the
+        captured bytes as ``.original`` on the IP layer (zero-copy fast path
+        for replay/tests); in-memory-built packets are serialized once --
+        scapy fills their checksum fields during build, so they validate.
+        Dict-shaped packets (synthetic tests) carry no wire form: None.
+        """
+        global _SCAPY_IP, _SCAPY_IPV6
+        if raw is not None:
+            return raw if isinstance(raw, bytes) else bytes(raw)
+        if isinstance(packet, dict):
+            return None
+        try:
+            if _SCAPY_IP is None:  # lazy: keep scapy out of import time
+                from scapy.layers.inet import IP
+                from scapy.layers.inet6 import IPv6
+                _SCAPY_IP, _SCAPY_IPV6 = IP, IPv6
+            # Walk the payload chain (Ether/VLAN/SLL -> IP): much cheaper
+            # than getlayer()'s recursive class search on the hot path.
+            layer = packet
+            for _ in range(8):
+                if isinstance(layer, (_SCAPY_IP, _SCAPY_IPV6)):
+                    original = getattr(layer, "original", None)
+                    if original:
+                        return original if isinstance(original, bytes) \
+                            else bytes(original)
+                    return bytes(layer)
+                layer = getattr(layer, "payload", None)
+                if layer is None:
+                    return None
+            return None
+        except Exception:
+            return None
+
+    def _checksum_failure(self, packet, direction: Optional[str],
+                          raw) -> Optional[str]:
+        """SEC-1 gate: run BEFORE lookup/FSM/scan/rate-limit side effects."""
+        if self.checksum_validation == "off":
+            return None
+        if self.checksum_validation == "skip_local" and direction == "OUTPUT":
+            # Locally generated packets on the OUTPUT queue may carry
+            # CHECKSUM_PARTIAL (kernel NIC offload) -- see README.
+            return None
+        wire_bytes = self._wire_ip_bytes(packet, raw)
+        if not wire_bytes:
+            return None
+        try:
+            return validate_ip_checksums(wire_bytes)
+        except Exception:
+            return None  # unparseable: MALFORMED_PACKET owns it downstream
+
+    def _drop_bad_checksum(self, packet, protocol: str,
+                           direction: Optional[str]) -> Dict[str, Any]:
+        """DROP BAD_CHECKSUM with no state change: metric + rate-limited log."""
+        p = self.normalize(packet, direction)
+        self.metrics.inc("spi_checksum_failures_total", protocol=protocol)
+        self._log_drop(p, "INVALID", "BAD_CHECKSUM")
+        return {"verdict": "DROP", "reason": "BAD_CHECKSUM", "state": "INVALID",
+                "connection_state": "INVALID", "packet": p}
+
+    def inspect(self, packet, direction: Optional[str] = None,
+                raw: Optional[bytes] = None) -> Dict[str, Any]:
         # Keep lookup, validation, FSM transition, and table insertion atomic per firewall.
         started = time.perf_counter()
         try:
-            with self.table.transaction():
-                result = self._inspect(packet, direction)
+            # SEC-1: validate checksums before ANY side effect -- no conntrack
+            # lookup/insert/delete, no FSM transition, no window update, no
+            # scan-detection recording, no rate-limit token consumption.
+            checksum_failure = self._checksum_failure(packet, direction, raw)
+            if checksum_failure is not None:
+                result = self._drop_bad_checksum(packet, checksum_failure, direction)
+            else:
+                with self.table.transaction():
+                    result = self._inspect(packet, direction)
         except Exception:
             result = self._internal_error()
         self.metrics.observe("spi_inspect_duration_seconds", time.perf_counter() - started)
@@ -322,7 +400,7 @@ class PacketInterceptor:
                 flow.directions[True].state = flow.directions[False].state = "ESTABLISHED"
         forward = flow is None or flow.direction((str(p["src_ip"]), sport)) is True
         if proto == "TCP":
-            result = inspect_tcp(flow, forward, int(p["flags"]), int(p["seq"]), int(p["ack"]), int(p["window"]), int(p["payload_len"]), now, wscale=p.get("wscale"))
+            result = inspect_tcp(flow, forward, int(p["flags"]), int(p["seq"]), int(p["ack"]), int(p["window"]), int(p["payload_len"]), now, wscale=p.get("wscale"), rst_policy=self.rst_policy)
         elif proto in ("UDP", "ICMP", "ICMPV6"):
             result = correlate_datagram(flow, proto, forward, icmp_type=p.get("icmp_type"), identifier=p.get("icmp_id"), icmp_seq=p.get("icmp_seq"))
         else:
@@ -526,7 +604,7 @@ class PacketInterceptor:
                 raw=nfpacket.get_payload()
                 pkt=IPv6(raw) if raw and raw[0] >> 4 == 6 else IP(raw)
                 direction=(queue_directions or {}).get(queue_num)
-                verdict=self.inspect(pkt, direction=direction)["verdict"]
+                verdict=self.inspect(pkt, direction=direction, raw=raw)["verdict"]
                 nfpacket.accept() if verdict == "ACCEPT" else nfpacket.drop()
             except Exception:
                 self._log_drop({"protocol":"UNKNOWN"}, "INVALID", "MALFORMED_PACKET")

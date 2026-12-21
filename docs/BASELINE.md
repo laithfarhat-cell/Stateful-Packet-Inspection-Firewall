@@ -66,6 +66,38 @@ Note: README's benchmark section carries an earlier reference measurement
 session. Both are honest measurements; only same-host before/after comparisons
 are meaningful for regressions.
 
+### SEC-1 checksum gate cost (2026-12-20, interleaved A/B)
+
+The SEC-1 wire-checksum gate was benchmarked against the pre-SEC-1 code in
+the same session by stashing the change (`git stash -u`) and re-running
+`scripts/benchmark.py --packets 100000` back-to-back (4 before / 8 after
+runs; this shared 2-vCPU sandbox drifts between sessions, so only the
+interleaved same-session pairs count):
+
+| Code | Throughput samples (packets/s) | Median | Median mean latency |
+|------|-------------------------------|--------|---------------------|
+| Before (no checksum gate) | 21,158 / 21,600 / 21,910 / 22,303 | **21,755** | 45.8 µs |
+| After (`checksum_validation: strict`) | 17,626 / 18,563 / 18,602 / 19,074 / 19,088 / 19,172 / 19,325 / 19,385 | **19,081** | 52.9 µs |
+
+**Throughput regression: −12.3 % — within the ≤15 % budget for SEC-1.**
+Isolated gate cost (same process, gate on vs off over 50,000 packets):
+~2.4 µs per packet — fetching the wire bytes from the IP layer's
+`.original` (no scapy re-serialization) plus ones-complement sums over the
+raw bytes. The rest of the delta is allocation/GC pressure from the checksum
+word-tuples plus sandbox CPU noise (per-packet p50 moves 41.5–43.3 µs →
+48.5–49.9 µs). The earlier 24,436 pps row above was taken when this host
+ran faster; absolute values drift on the shared sandbox, the interleaved
+ratio does not.
+
+The equivalence gate (`tests/test_checksum_rst.py`,
+`test_checksum_agrees_with_scapy`) checks **10,000 hypothesis-generated
+packets** (IPv4/IPv6 × TCP/UDP/ICMP) against scapy's computed checksums —
+100 % agreement required and observed.
+
+NOT verified here: checksum-offload behavior (`CHECKSUM_PARTIAL`) on a real
+NIC in live NFQUEUE mode — lab item. Until then `skip_local` is the
+documented mitigation for OUTPUT queues and `strict` remains the default.
+
 ### CI (GitHub Actions, run 50750316758, commit 6dcad7d)
 
 All 7 jobs green:

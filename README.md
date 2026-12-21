@@ -41,7 +41,7 @@ python main.py [--mode replay|live|dashboard] [--pcap FILE]
 * `--tcp-loose` enables mid-stream pickup of in-flight TCP flows (see Policy below).
 * `--queue-direction N=DIRECTION` (repeatable) pins the direction of packets arriving on live-mode queue `N`, e.g. `--queue-direction 0=INPUT --queue-direction 2=FORWARD` to match the chains used by `scripts/setup_iptables.sh`.
 * `--mode dashboard` prints an updating Rich conntrack view; `--once` renders a snapshot. `--dashboard` can show a snapshot after replay.
-* Dropped packets are appended as one JSON object per line to `firewall_events.json` (or `--events`). Reasons include `INVALID_FLAGS`, `OUT_OF_STATE`, `SEQ_OUT_OF_WINDOW`, `POLICY_DEFAULT_DENY`, `FRAGMENT_UNSUPPORTED`, `MALFORMED_PACKET`, `HALF_OPEN_LIMIT`, `TABLE_FULL`, `RATE_LIMITED`, `SOURCE_BLOCKED`, `INTERNAL_ERROR`, and `LOG_RATE_LIMITED` (event-log summaries). ICMP drop events log `icmp_type`, `icmp_code` and `icmp_id` instead of null ports.
+* Dropped packets are appended as one JSON object per line to `firewall_events.json` (or `--events`). Reasons include `INVALID_FLAGS`, `OUT_OF_STATE`, `SEQ_OUT_OF_WINDOW`, `RST_NOT_EXACT`, `BAD_CHECKSUM`, `POLICY_DEFAULT_DENY`, `FRAGMENT_UNSUPPORTED`, `MALFORMED_PACKET`, `HALF_OPEN_LIMIT`, `TABLE_FULL`, `RATE_LIMITED`, `SOURCE_BLOCKED`, `INTERNAL_ERROR`, and `LOG_RATE_LIMITED` (event-log summaries). ICMP drop events log `icmp_type`, `icmp_code` and `icmp_id` instead of null ports.
 
 ## Policy
 
@@ -98,6 +98,53 @@ Non-first IP fragments (no transport header) are dropped with the explicit reaso
 `FRAGMENT_UNSUPPORTED`, never silently as `MALFORMED_PACKET`. First fragments are
 processed normally; this implementation does not reassemble, so fragmented flows are
 partially tracked -- see "Known limitations".
+
+### Checksum validation (`checksum_validation`) and RST policy (`rst_policy`)
+
+Every packet's wire checksums (IPv4 header, TCP, UDP, ICMP/ICMPv6 with the
+correct pseudo-header) are verified **before** any conntrack lookup, FSM
+transition, window update, scan-detection counting, or rate-limit token is
+touched. A failure drops the packet with reason `BAD_CHECKSUM`, changes no
+state, increments `spi_checksum_failures_total{protocol=...}`, and is written
+to the rate-limited event log (a checksum flood cannot fill the disk).
+
+```yaml
+checksum_validation: strict   # strict (default) | skip_local | off
+rst_policy: rfc5961           # rfc5961 (default) | permissive | strict
+```
+
+* `strict` validates every packet. IPv4 UDP checksum `0` means "not computed"
+  and is accepted (RFC 768); IPv6 UDP checksum `0` is invalid (RFC 8200 §8.1)
+  and dropped.
+* `skip_local` skips validation only for packets pinned to the **OUTPUT**
+  queue (`--queue-direction N=OUTPUT`, matching the output-chain queue of
+  `scripts/setup_iptables.sh`), because locally generated packets may carry
+  the kernel's `CHECKSUM_PARTIAL` offload marker instead of a final checksum.
+  All other hooks keep validating. (Offload behavior on a real NIC is
+  NOT verified in this repository's sandbox -- see docs/BASELINE.md.)
+* `off` disables the gate entirely and **re-opens the SEC-1 insertion
+  attack** (a forged RST with a bad checksum tears down a real connection).
+  Only for debugging.
+
+`rst_policy` governs in-window-but-not-exact TCP segments (RFC 5961):
+
+* `rfc5961` (default): an RST whose `seq` is inside the window but is not
+  exactly the next expected sequence is passed through with **no state
+  change** -- the receiving host challenge-ACKs it (§3.2), so a forged RST
+  cannot desynchronize the firewall (reason `RST_NOT_EXACT` when dropped
+  instead). An in-window non-exact SYN on an established flow likewise never
+  re-baselines firewall state (§4).
+* `permissive`: legacy behavior (pre-SEC-1) -- any in-window RST tears the
+  flow down. Use only when replaying old captures that depend on it.
+* `strict`: drop in-window non-exact RSTs with reason `RST_NOT_EXACT`.
+
+**Migration note (SEC-1/SEC-2):** the defaults changed from "accept anything"
+to `checksum_validation: strict` + `rst_policy: rfc5961`. Valid checksums and
+exact-sequence RSTs behave exactly as before. If a legacy capture relies on
+loose RST teardown, set `rst_policy: permissive`; if locally generated
+traffic on your OUTPUT queue fails validation because of NIC checksum
+offload, set `checksum_validation: skip_local` (or fix the offload
+pass-through in `scripts/setup_iptables.sh`) rather than `off`.
 
 ### Port-scan detection (`scan_detection`)
 
@@ -172,6 +219,7 @@ flows are not installed. Useful to rehearse a policy against production traffic.
 | `spi_conntrack_flows` | gauge | `state` |
 | `spi_conntrack_early_drops` | gauge | — |
 | `spi_eventlog_events` | counter | `stream` (written/suppressed/http_sent/http_dropped/http_disabled) |
+| `spi_checksum_failures_total` | counter | `protocol` (IPV4_HEADER/TCP/UDP/ICMP/ICMPV6) |
 | `spi_inspect_duration_seconds` | histogram | buckets 0.1 ms … 1 s |
 
 ### HTTP event sink (`sinks.http`)
