@@ -31,7 +31,10 @@ jobs:
         if: runner.os == 'Linux'
         run: mypy core main.py
       - name: Pytest
-        run: python -m pytest -q
+        # ci_pytest.py runs pytest and turns FAILED/ERROR lines into
+        # ::error:: annotations (job logs may be unreachable from
+        # restricted networks; annotations are not).
+        run: python scripts/ci_pytest.py
 
   container-live-smoke:
     name: container build + replay + NFQUEUE live smoke
@@ -49,27 +52,89 @@ jobs:
           docker run --rm --entrypoint bash spi-firewall -c \
             "python -c \"from scapy.all import Ether,IP,TCP,wrpcap; wrpcap('/tmp/p.pcap',[Ether()/IP(src='10.0.0.5',dst='8.8.8.8')/TCP(dport=80,flags='S')])\" && \
              python main.py --pcap /tmp/p.pcap --rules rules.yaml --events /tmp/ev.json"
-      - name: NFQUEUE live smoke (privileged)
+      - name: NFQUEUE live smoke (dropped capabilities)
         run: |
-          docker run --privileged --rm --entrypoint bash spi-firewall -c '
+          docker run --rm --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW \
+            --security-opt no-new-privileges \
+            --entrypoint bash spi-firewall -c '
             set -e
-            if ! modprobe nfnetlink_queue 2>/dev/null && [ ! -e /proc/net/netfilter/nfnetlink_queue ]; then
-              echo "kernel lacks NFQUEUE support; skipping live smoke"; exit 0
-            fi
-            apt-get update -q >/dev/null && apt-get install -y -q iptables iproute2 >/dev/null
+            # Insert the NFQUEUE rule FIRST: the kernel autoloads xt_NFQUEUE
+            # (and its nfnetlink_queue dependency) on demand, so no in-container
+            # modprobe and no --privileged are required.
             iptables -N SPI_SMOKE 2>/dev/null || true
-            iptables -I INPUT 1 -j SPI_SMOKE
-            iptables -A SPI_SMOKE -j NFQUEUE --queue-num 0
+            if ! iptables -I INPUT 1 -j SPI_SMOKE || ! iptables -A SPI_SMOKE -j NFQUEUE --queue-num 0; then
+              echo "iptables NFQUEUE target unavailable; skipping live smoke"
+              exit 0
+            fi
+            if [ ! -e /proc/net/netfilter/nfnetlink_queue ]; then
+              echo "kernel lacks NFQUEUE support after rule insert; skipping live smoke"
+              exit 0
+            fi
             python main.py --mode live --queue 0 --rules rules.yaml --events /tmp/ev.json &
             FW=$!
             sleep 3
             kill -0 $FW || { echo "firewall died on startup"; exit 1; }
+            # G1: after binding NFQUEUE the process must run unprivileged
+            EUID_NOW=$(awk "/^Uid:/{print \$3}" /proc/$FW/status)
+            echo "euid after bind: $EUID_NOW"
+            [ "$EUID_NOW" != "0" ] || { echo "privileges were NOT dropped"; exit 1; }
             echo -n smoke > /dev/udp/127.0.0.1/54321
             sleep 2
             kill -0 $FW || { echo "firewall died while handling traffic"; exit 1; }
-            kill $FW || true
+            # G1: SIGTERM must flush events and exit 0 (nudge the queue so a
+            # pending signal is processed promptly), bounded wait
+            kill -TERM $FW
+            for i in $(seq 1 25); do
+              kill -0 $FW 2>/dev/null || break
+              echo -n nudge > /dev/udp/127.0.0.1/54321 || true
+              sleep 0.2
+            done
+            if kill -0 $FW 2>/dev/null; then
+              echo "firewall did not exit on SIGTERM"; kill -9 $FW; exit 1
+            fi
+            RC=0; wait $FW || RC=$?
+            echo "exit code: $RC"
+            [ "$RC" = "0" ] || { echo "expected clean exit 0 after SIGTERM"; exit 1; }
+            test -s /tmp/ev.json || { echo "events file missing or empty after shutdown"; exit 1; }
             iptables -D INPUT -j SPI_SMOKE 2>/dev/null || true
             iptables -F SPI_SMOKE 2>/dev/null || true
             iptables -X SPI_SMOKE 2>/dev/null || true
             echo "live smoke OK"
           '
+
+  dependency-audit:
+    name: pip-audit (known vulnerabilities)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install from metadata
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[test,dev]"
+      - name: Audit installed dependencies
+        run: pip-audit --progress-spinner off
+
+  sbom:
+    name: CycloneDX SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install from metadata
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[test,dev]"
+      - name: Generate SBOM (CycloneDX JSON)
+        run: cyclonedx-py environment --of json -o sbom.cdx.json
+      - name: Verify required components are covered
+        run: |
+          python -c 'import json,sys; sbom=json.load(open("sbom.cdx.json")); names={c.get("name","").lower() for c in sbom.get("components",[])}; required={"scapy","pyyaml","rich","hypothesis","pytest"}; missing=required-names; print("missing from SBOM:",sorted(missing)) if missing else print("SBOM covers required components:",sorted(required)); sys.exit(1 if missing else 0)'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json

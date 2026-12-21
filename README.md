@@ -36,6 +36,7 @@ python main.py [--mode replay|live|dashboard] [--pcap FILE]
 
 * `--mode replay` with no PCAP executes a built-in TCP handshake/data/FIN, three half-open SYN samples, and anomaly showcase. The SYN burst illustrates conntrack allocation; this reference implementation does not claim SYN-flood rate limiting or SYN-proxy protection. `--pcap capture.pcap` replays packets in capture order and prints one verdict per packet. Ethernet, Linux SLL/SLL2 and raw-IPv4/IPv6 captures are decoded; non-IP packets (ARP etc.) are printed as `SKIP NON_IP` and counted in `replay_stats`, never as `MALFORMED_PACKET`.
 * `--mode live` binds the configured NFQUEUE queue number and sends NFQUEUE accept/drop verdicts. Add host firewall rules only after reviewing the script and testing recovery access.
+* `--drop-privileges [USER]` (live mode, default `nobody`): once the NFQUEUE is bound — the only step that needs root besides installing iptables rules — the process drops to USER for the rest of its run (`--drop-privileges ''` keeps root). SIGTERM/SIGINT shut down cleanly: the event log is flushed, the queue is unbound, and the process exits 0. The events directory must be writable by USER if event-log rotation is enabled.
 * `--internal-net CIDR` (repeatable) overrides the `internal_networks` list from `rules.yaml`.
 * `--tcp-loose` enables mid-stream pickup of in-flight TCP flows (see Policy below).
 * `--queue-direction N=DIRECTION` (repeatable) pins the direction of packets arriving on live-mode queue `N`, e.g. `--queue-direction 0=INPUT --queue-direction 2=FORWARD` to match the chains used by `scripts/setup_iptables.sh`.
@@ -70,7 +71,7 @@ Packet direction is derived from the top-level `internal_networks` CIDR list:
 | internal → internal | `INTERNAL` |
 | external → external | `EXTERNAL` |
 
-`--internal-net CIDR` (repeatable) overrides the list from `rules.yaml`. In live mode, `--queue-direction N=DIRECTION` pins the direction per NFQUEUE (e.g. `0=INPUT`, `1=OUTPUT`, `2=FORWARD`), which takes precedence over CIDR derivation. Synthetic dict packets may still set `direction` explicitly; when omitted it is derived the same way. With no networks configured the legacy `INBOUND` default applies.
+`--internal-net CIDR` (repeatable) overrides the list from `rules.yaml`. IPv6 works identically: CIDRs may be v4 or v6 (both can be listed, e.g. RFC1918 plus ULA `fc00::/7`, which the shipped `rules.yaml` includes), and every direction in the table above is derived the same way for v6 and mixed-family pairs. In live mode, `--queue-direction N=DIRECTION` pins the direction per NFQUEUE (e.g. `0=INPUT`, `1=OUTPUT`, `2=FORWARD`), which takes precedence over CIDR derivation. Synthetic dict packets may still set `direction` explicitly; when omitted it is derived the same way. With no networks configured the legacy `INBOUND` default applies.
 
 ### Mid-stream pickup (`tcp_loose`)
 
@@ -130,6 +131,13 @@ CIDRs, ports outside 0–65535, reversed ranges, bad `action`/`protocol`/`state`
 that names the rule index (e.g. `rules[2].dst_port: invalid port 70000`). Invalid rules
 are never silently ignored.
 
+Resource guardrails apply before evaluation: a rules file larger than **5 MB**
+or a policy with more than **1000 rules** is rejected with a `RuleValidationError`
+that names the limit — the size check runs before the file is even read, so a
+hostile oversized file costs one `stat()`. Event-log files are created with mode
+**0600** on POSIX (existing files keep their permissions), so drop records are
+readable only by the owner.
+
 ```yaml
 default_policy: DROP
 internal_networks:
@@ -163,8 +171,39 @@ flows are not installed. Useful to rehearse a policy against production traffic.
 | `spi_rule_hits_total` | counter | `rule` (rule index) |
 | `spi_conntrack_flows` | gauge | `state` |
 | `spi_conntrack_early_drops` | gauge | — |
-| `spi_eventlog_events` | gauge | `stream` (written/suppressed) |
+| `spi_eventlog_events` | counter | `stream` (written/suppressed/http_sent/http_dropped/http_disabled) |
 | `spi_inspect_duration_seconds` | histogram | buckets 0.1 ms … 1 s |
+
+### HTTP event sink (`sinks.http`)
+
+Events can additionally be shipped to an HTTP collector (see
+`docs/HTTP-INGEST.md` for the design) while the local JSONL file stays the
+system of record — the sink is a non-blocking fan-out behind `EventLog`:
+
+```yaml
+sinks:
+  http:
+    url: https://spectra.example/api/v1/ingest   # http(s) only
+    batch_events: 500        # flush on size ...
+    batch_seconds: 1         # ... or age
+    queue_size: 4096         # bounded; full queue drops the oldest event
+    timeout_seconds: 2
+```
+
+* **Off by default** — without `sinks.http.url`, `--sink-http URL`, or the
+  `SPI_SPECTRA_URL` environment variable, behaviour is identical to a build
+  without the sink.
+* **Token from env only**: `SPI_SPECTRA_TOKEN` is sent as a bearer token and
+  is never logged; the schema **rejects** a `token` key in `rules.yaml`.
+* **CLI**: `--sink-http URL` overrides `sinks.http.url` (tuning keys from
+  `rules.yaml` are kept). URL precedence: CLI > `rules.yaml` > `SPI_SPECTRA_URL`.
+* **Delivery** is at-most-once: batches (gzip JSON array of the existing ECS
+  documents) retry with exponential backoff (100 ms → 5 s, jitter, 3 attempts)
+  then drop + `spi_eventlog_events{stream="http_dropped"}`; HTTP 4xx except
+  429 disables the sink until restart (`stream="http_disabled"`, one log line);
+  429/5xx are retried. The packet path never blocks on the sink.
+* `EventLog.close()` flushes the local file first, then best-effort flushes
+  the sink queue on shutdown.
 
 ### Hot reload
 
@@ -208,6 +247,14 @@ suite uses this, so no root is needed). A live firewall is only useful when the 
 ```bash
 docker compose up --build
 ```
+
+## Production deployment
+
+Before enforcing on a real host, read **[SECURITY.md](SECURITY.md)**: threat
+model and trust boundaries, the hardening checklist (privilege drop, crash
+policy, compose capability limits, token handling), monitoring and alerting
+thresholds for the metrics above, known limitations, and how to report
+vulnerabilities privately.
 
 ## Tests
 
@@ -253,7 +300,15 @@ docker).**
 
 `.github/workflows/ci.yml` runs pytest on Ubuntu/Windows/macOS, ruff + mypy on
 Linux, and a container job that builds the image, runs the suite and a replay
-inside it, then attempts a privileged NFQUEUE live smoke.
+inside it, then attempts an NFQUEUE live smoke under **dropped capabilities**
+(`--cap-drop ALL` + `NET_ADMIN`/`NET_RAW`, `no-new-privileges` — no
+`--privileged`): the kernel autoloads the NFQUEUE modules when the iptables
+rule is inserted, and the smoke also asserts the G1 privilege drop and clean
+SIGTERM shutdown. Two supply-chain jobs
+round it out: `dependency-audit` runs `pip-audit` over the metadata-installed
+environment and fails on known-vulnerable packages, and `sbom` generates a
+CycloneDX SBOM (scapy/PyYAML/rich/hypothesis/pytest verified present) uploaded
+as the `sbom-cyclonedx` artifact.
 
 ## Project map
 

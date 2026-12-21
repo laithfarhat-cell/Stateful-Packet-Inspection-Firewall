@@ -198,4 +198,4 @@ def test_valid_shipped_rules_load():
     engine = RuleEngine.from_file(Path(__file__).resolve().parents[1] / "rules.yaml")
     assert engine.default == "DROP"
     assert len(engine.rules) == 3
-    assert [str(n) for n in engine.internal_networks] == ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+    assert [str(n) for n in engine.internal_networks] == ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]

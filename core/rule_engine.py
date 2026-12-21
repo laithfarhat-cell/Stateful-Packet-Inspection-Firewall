@@ -22,7 +22,16 @@ class RuleValidationError(ValueError):
     """Raised when a rules file or rule dict fails strict schema validation."""
 
 
-ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks", "tcp_loose", "limits", "scan_detection"}
+# G3 guardrails: refuse absurd config sizes before doing any parse work and
+# cap the rule count so evaluation stays bounded.
+MAX_RULES_FILE_BYTES = 5 * 1024 * 1024   # 5 MB
+MAX_RULES = 1000
+
+# G6: outbound event sinks. Secrets are rejected here -- the bearer token may
+# only come from the SPI_SPECTRA_TOKEN environment variable.
+ALLOWED_SINK_KEYS = {"url", "batch_events", "batch_seconds", "queue_size", "timeout_seconds"}
+
+ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks", "tcp_loose", "limits", "scan_detection", "sinks"}
 ALLOWED_SCAN_KEYS = {"window_seconds", "distinct_ports", "block_seconds"}
 ALLOWED_LIMIT_KEYS = {"max_flows", "max_half_open_per_source", "max_half_open_global", "rate_limit"}
 ALLOWED_RATE_KEYS = {"rate", "burst"}
@@ -158,6 +167,60 @@ def _non_negative_number(value, where: str, integer: bool) -> float:
     return value
 
 
+def _positive_number(value, where: str, integer: bool) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise RuleValidationError(f"{where}: must be a number, got {value!r}")
+    if integer and not isinstance(value, int):
+        raise RuleValidationError(f"{where}: must be an integer, got {value!r}")
+    if value <= 0:
+        raise RuleValidationError(f"{where}: must be > 0, got {value!r}")
+    return value
+
+
+def _parse_sinks(data):
+    """Validate the optional ``sinks:`` block (G6). Returns None when absent."""
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise RuleValidationError("sinks: must be a mapping of sink names (supported: http)")
+    unknown = set(data) - {"http"}
+    if unknown:
+        raise RuleValidationError(
+            f"sinks: unknown sink(s): {', '.join(sorted(map(str, unknown)))} (supported: http)")
+    http = data["http"]
+    if not isinstance(http, dict):
+        raise RuleValidationError("sinks.http: must be a mapping")
+    if "token" in http:
+        raise RuleValidationError(
+            "sinks.http.token: secrets must not be stored in rules.yaml -- "
+            "put the bearer token in the SPI_SPECTRA_TOKEN environment variable instead")
+    unknown = set(http) - ALLOWED_SINK_KEYS
+    if unknown:
+        raise RuleValidationError(
+            f"sinks.http: unknown key(s): {', '.join(sorted(map(str, unknown)))} "
+            f"(allowed: {', '.join(sorted(ALLOWED_SINK_KEYS))})")
+    from urllib.parse import urlparse
+    url = http.get("url")
+    parsed = urlparse(str(url)) if url is not None else None
+    if parsed is None or parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise RuleValidationError(
+            f"sinks.http.url: must be an http(s) URL, got {url!r}")
+    out = {"url": str(url)}
+    if "batch_events" in http:
+        out["batch_events"] = int(_positive_number(
+            http["batch_events"], "sinks.http.batch_events", integer=True))
+    if "batch_seconds" in http:
+        out["batch_seconds"] = float(_positive_number(
+            http["batch_seconds"], "sinks.http.batch_seconds", integer=False))
+    if "queue_size" in http:
+        out["queue_size"] = int(_positive_number(
+            http["queue_size"], "sinks.http.queue_size", integer=True))
+    if "timeout_seconds" in http:
+        out["timeout_seconds"] = float(_positive_number(
+            http["timeout_seconds"], "sinks.http.timeout_seconds", integer=False))
+    return {"http": out}
+
+
 def _parse_limits(data) -> Limits:
     if data is None:
         return Limits()
@@ -234,7 +297,7 @@ def _parse_scan(data):
 class RuleEngine:
     def __init__(self, rules: Optional[Iterable[dict]] = None, default: str = "DROP",
                  internal_networks: Optional[Iterable[str]] = None, tcp_loose: bool = False,
-                 limits=None, scan=None):
+                 limits=None, scan=None, sinks=None):
         default_u = str(default).upper()
         if default_u not in ALLOWED_ACTIONS:
             raise RuleValidationError(
@@ -251,6 +314,8 @@ class RuleEngine:
         self.limits = _parse_limits(limits)
         # Port-scan detection (part 3): None disables it.
         self.scan = _parse_scan(scan)
+        # Outbound event sinks (G6): None/absent keeps the sink OFF.
+        self.sinks = _parse_sinks(sinks)
         # Optional metrics hook: called with the matched rule's index (part 3).
         self.on_hit = None
         # CIDRs treated as "inside" when deriving packet direction (bug 1.2).
@@ -264,7 +329,18 @@ class RuleEngine:
 
     @classmethod
     def from_file(cls, path):
-        text = Path(path).read_text()
+        path = Path(path)
+        # G3: size guard runs before the file is read or parsed at all, so a
+        # hostile 10 GB "rules.yaml" costs one stat() instead of a load.
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            raise RuleValidationError(f"{path}: cannot stat rules file ({exc})") from exc
+        if size > MAX_RULES_FILE_BYTES:
+            raise RuleValidationError(
+                f"{path}: rules file is {size} bytes, which exceeds the "
+                f"5 MB limit (max_rules_file_bytes={MAX_RULES_FILE_BYTES})")
+        text = path.read_text()
         try:
             data = yaml.safe_load(text)
         except yaml.YAMLError as exc:
@@ -281,6 +357,10 @@ class RuleEngine:
         rules = data.get("rules") or []
         if not isinstance(rules, list):
             raise RuleValidationError(f"{path}: 'rules' must be a list")
+        if len(rules) > MAX_RULES:
+            raise RuleValidationError(
+                f"{path}: {len(rules)} rules exceeds the limit of "
+                f"{MAX_RULES} rules (max_rules={MAX_RULES})")
         nets = data.get("internal_networks") or []
         if not isinstance(nets, list):
             raise RuleValidationError(f"{path}: 'internal_networks' must be a list of CIDRs")
@@ -289,7 +369,8 @@ class RuleEngine:
             raise RuleValidationError(
                 f"{path}: tcp_loose must be a boolean, got {tcp_loose!r}")
         return cls(rules, data.get("default_policy", "DROP"), nets, tcp_loose,
-                   data.get("limits"), data.get("scan_detection"))
+                   data.get("limits"), data.get("scan_detection"),
+                   data.get("sinks"))
 
     @staticmethod
     def _port_match(rule_value, actual) -> bool:

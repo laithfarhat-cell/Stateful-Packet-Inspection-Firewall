@@ -38,6 +38,14 @@ def main(argv=None):
     parser.add_argument("--queue-direction", action="append", metavar="N=DIRECTION", default=None,
                         help="Pin live-mode direction per queue, e.g. 0=INPUT 1=OUTPUT 2=FORWARD (repeatable)")
     parser.add_argument("--events", default="firewall_events.json")
+    parser.add_argument("--drop-privileges", nargs="?", const="nobody", default="nobody",
+                        metavar="USER",
+                        help="live mode: after binding NFQUEUE drop to USER "
+                             "(default: nobody; pass an empty string to keep root)")
+    parser.add_argument("--sink-http", metavar="URL", default=None,
+                        help="also ship events to this http(s) collector "
+                             "(bearer token from SPI_SPECTRA_TOKEN env only; "
+                             "overrides sinks.http.url from rules.yaml)")
     parser.add_argument("--tcp-loose", action="store_true",
                         help="Adopt mid-stream TCP flows (nf_conntrack_tcp_loose semantics)")
     parser.add_argument("--audit", action="store_true",
@@ -58,16 +66,24 @@ def main(argv=None):
     parser.add_argument("--dashboard", action="store_true", help="Show conntrack dashboard (also during live mode)")
     parser.add_argument("--once", action="store_true", help="Render dashboard once")
     args=parser.parse_args(argv)
+    from core.lifecycle import install_exit_handlers
+    install_exit_handlers()   # G1: SIGTERM/SIGINT -> SystemExit(0) so finally runs
     queue_directions = {}
     for item in args.queue_direction or []:
         q, _, direction = item.partition("=")
         if not direction or not q.isdigit():
             parser.error(f"--queue-direction expects N=DIRECTION, got {item!r}")
         queue_directions[int(q)] = direction.upper()
-    firewall=PacketInterceptor(RuleEngine.from_file(args.rules), event_path=args.events,
+    engine = RuleEngine.from_file(args.rules)
+    # G6: HTTP event sink (OFF unless a URL is configured anywhere).
+    from core.sink import resolve_sink_config
+    sink_config = resolve_sink_config(getattr(engine, "sinks", None),
+                                      cli_url=args.sink_http)
+    firewall=PacketInterceptor(engine, event_path=args.events,
                                internal_networks=args.internal_net,
                                tcp_loose=True if args.tcp_loose else None,
-                               audit=args.audit, fail_open=args.fail_open)
+                               audit=args.audit, fail_open=args.fail_open,
+                               sink_config=sink_config)
     # Hot reload (part 3): poll the rules file and honor SIGHUP where available.
     from core.rule_watcher import RuleWatcher
     watcher = RuleWatcher(args.rules, firewall)
@@ -93,7 +109,8 @@ def main(argv=None):
             if args.dashboard:
                 from threading import Thread
                 Thread(target=render_dashboard, args=(firewall,), daemon=True).start()
-            firewall.run_live(args.queue, queue_directions=queue_directions); return 0
+            firewall.run_live(args.queue, queue_directions=queue_directions,
+                              drop_to=args.drop_privileges); return 0
         if args.mode == "dashboard": render_dashboard(firewall, once=args.once); return 0
         if args.pcap:
             results=firewall.replay_pcap(args.pcap)

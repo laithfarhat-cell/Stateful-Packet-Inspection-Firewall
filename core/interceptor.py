@@ -27,11 +27,28 @@ WINDOW_SCALE_OPTION_NAMES = frozenset({"WScale", "WindowScale"})
 class PacketInterceptor:
     def __init__(self, rules, table=None, event_path="firewall_events.json", clock=time.monotonic,
                  internal_networks=None, tcp_loose=None, event_log=None, audit=False,
-                 metrics=None, fail_open=False):
+                 metrics=None, fail_open=False, sink_config=None):
         self.rules = rules; self.table = table or ConntrackTable(clock=clock); self.clock = clock
         self.event_path = Path(event_path) if event_path else None; self.events = []
+        # Prometheus metrics first: the event log and the optional HTTP sink
+        # report spi_eventlog_events into the same registry (G6).
+        self.metrics = metrics or Metrics()
+        # G6: optional HTTP fan-out sink -- OFF unless a URL was configured
+        # (rules.yaml sinks.http.url, --sink-http, or SPI_SPECTRA_URL).
+        sink = None
+        if sink_config and (sink_config.get("http") or {}).get("url"):
+            from .sink import HttpEventSink
+            http_cfg = sink_config["http"]
+            sink = HttpEventSink(
+                http_cfg["url"], token=http_cfg.get("token"),
+                batch_events=http_cfg.get("batch_events", 500),
+                batch_seconds=http_cfg.get("batch_seconds", 1.0),
+                queue_size=http_cfg.get("queue_size", 4096),
+                timeout_seconds=http_cfg.get("timeout_seconds", 2.0),
+                metrics=self.metrics)
         # Buffered/rotating/ECS/rate-limited writer (part 3, logging).
-        self.event_log = event_log or EventLog(event_path, clock=clock)
+        self.event_log = event_log or EventLog(event_path, clock=clock,
+                                               metrics=self.metrics, sink=sink)
         self.replay_stats = {"packets": 0, "inspected": 0, "non_ip": 0}
         # Mid-stream pickup (part 2.3): constructor arg overrides rules.yaml.
         self._tcp_loose_override = tcp_loose is not None
@@ -49,7 +66,8 @@ class PacketInterceptor:
         # unexpectedly fails; the default fail-closed drops them.
         self.fail_open = bool(fail_open)
         # Prometheus metrics (part 3): packets, rule hits, conntrack, latency.
-        self.metrics = metrics or Metrics()
+        # spi_eventlog_events (written/suppressed/http_*) is a counter family
+        # incremented by EventLog/HttpEventSink directly (G6).
         self.metrics.register_gauge(
             "spi_conntrack_flows",
             lambda: {f'state="{state}"': float(count)
@@ -57,10 +75,6 @@ class PacketInterceptor:
         self.metrics.register_gauge(
             "spi_conntrack_early_drops",
             lambda: {"": float(getattr(self.table, "early_drops", 0))})
-        self.metrics.register_gauge(
-            "spi_eventlog_events",
-            lambda: {'stream="written"': float(self.event_log.total_written),
-                     'stream="suppressed"': float(self.event_log.total_suppressed)})
         if getattr(self.rules, "on_hit", None) is None:
             self.rules.on_hit = lambda index: self.metrics.inc(
                 "spi_rule_hits_total", rule=str(index))
@@ -500,7 +514,7 @@ class PacketInterceptor:
                 results.append(self.inspect(ip_packet))
         return results
 
-    def run_live(self, queue_num=0, queue_directions=None):
+    def run_live(self, queue_num=0, queue_directions=None, drop_to=None):
         try:
             from netfilterqueue import NetfilterQueue
         except ImportError as exc:
@@ -519,6 +533,16 @@ class PacketInterceptor:
                 nfpacket.drop()
         self.table.start_reaper()
         try:
-            queue.bind(queue_num, callback); queue.run()
+            queue.bind(queue_num, callback)
+            # G1: privileged setup is complete (queue bound; iptables rules
+            # installed by setup_iptables.sh) -- the packet path only needs the
+            # already-open queue fd, so drop to the unprivileged account now.
+            import sys
+
+            from core.lifecycle import drop_privileges
+            status = drop_privileges(user=drop_to, enabled=drop_to is not None)
+            if status == "dropped":
+                print(f"dropped privileges to {drop_to!r}", file=sys.stderr)
+            queue.run()
         finally:
             queue.unbind(); self.table.stop_reaper()

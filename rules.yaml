@@ -3,10 +3,13 @@ default_policy: DROP
 #   internal -> external = OUTBOUND, external -> internal = INBOUND,
 #   internal -> internal = INTERNAL,  external -> external = EXTERNAL
 # Override on the command line with --internal-net CIDR (repeatable).
+# IPv6 is treated identically: fc00::/7 (ULA) is the IPv6 analogue of RFC1918
+# and makes ULA hosts classify INTERNAL/INBOUND/OUTBOUND like their v4 twins.
 internal_networks:
   - 10.0.0.0/8
   - 172.16.0.0/12
   - 192.168.0.0/16
+  - fc00::/7
 # Port-scan detection: count distinct dst ports per source in a sliding window.
 # Emit PORT_SCAN_SUSPECTED and block the source temporarily (0 = alert only).
 scan_detection:
