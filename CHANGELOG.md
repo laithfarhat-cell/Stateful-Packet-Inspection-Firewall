@@ -23,3 +23,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not counted by port-scan detection, SYN-flood limits, or rate-limit token
   buckets. See README "Checksum validation and RST policy" and SECURITY.md
   for the threat model and migration notes.
+- **SEC-3 — `/metrics` exposure.** The Prometheus endpoint now binds
+  `127.0.0.1` by default (`--metrics-host`, rules.yaml `metrics.host/port`;
+  the schema rejects `metrics.token`). A non-loopback bind without a bearer
+  token (`SPI_METRICS_TOKEN`, env only) refuses to start unless
+  `--insecure-metrics` is given, which logs a prominent warning at startup
+  and hourly. When a token is set, `/metrics` requires
+  `Authorization: Bearer ...` (`hmac.compare_digest`, empty `401` body);
+  `/healthz` stays open with the exact body `ok`. Optional TLS >= 1.2 via
+  `--metrics-tls-cert`/`--metrics-tls-key` (Prometheus `authorization` +
+  `tls_config` scrape example in the README). Handler hardening: GET only
+  (`405`), 5 s socket timeout, header-size cap (`431`), bodies ignored, no
+  `Server` version header. No metric label contains raw IPs or ports.

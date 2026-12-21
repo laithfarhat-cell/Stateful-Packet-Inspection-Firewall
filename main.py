@@ -50,8 +50,23 @@ def main(argv=None):
                         help="Adopt mid-stream TCP flows (nf_conntrack_tcp_loose semantics)")
     parser.add_argument("--audit", action="store_true",
                         help="Dry-run: log verdicts but always ACCEPT")
-    parser.add_argument("--metrics-port", type=int, default=0,
-                        help="Serve Prometheus /metrics on this port (0 = disabled)")
+    parser.add_argument("--metrics-port", type=int, default=None,
+                        help="Serve Prometheus /metrics on this port "
+                             "(default: rules.yaml metrics.port; 0 = disabled)")
+    parser.add_argument("--metrics-host", default=None,
+                        help="Bind address for /metrics (default: rules.yaml "
+                             "metrics.host, else 127.0.0.1; a non-loopback "
+                             "bind requires SPI_METRICS_TOKEN or "
+                             "--insecure-metrics)")
+    parser.add_argument("--insecure-metrics", action="store_true",
+                        help="Allow a non-loopback /metrics bind WITHOUT "
+                             "SPI_METRICS_TOKEN (WARNING: unauthenticated)")
+    parser.add_argument("--metrics-tls-cert", default=None,
+                        help="PEM certificate for HTTPS /metrics "
+                             "(requires --metrics-tls-key)")
+    parser.add_argument("--metrics-tls-key", default=None,
+                        help="PEM private key for HTTPS /metrics "
+                             "(requires --metrics-tls-cert)")
     parser.add_argument("--no-watch-rules", action="store_true",
                         help="Disable automatic rules reload on file change (SIGHUP still works)")
     crash = parser.add_mutually_exclusive_group()
@@ -96,10 +111,23 @@ def main(argv=None):
             signal.signal(signal.SIGHUP, _reload_rules)
         except ValueError:
             pass  # not the main thread (e.g. embedded use)
-    if args.metrics_port:
+    # SEC-3: host/port resolution -- CLI > rules.yaml metrics: > defaults
+    # (loopback, disabled). The bearer token comes from SPI_METRICS_TOKEN
+    # only; a non-loopback bind without one refuses to start here.
+    engine_metrics = getattr(engine, "metrics_config", None) or {}
+    metrics_port = args.metrics_port if args.metrics_port is not None \
+        else int(engine_metrics.get("port") or 0)
+    metrics_host = args.metrics_host or engine_metrics.get("host") \
+        or "127.0.0.1"
+    if metrics_port:
         from core.metrics import start_metrics_server
-        server = start_metrics_server(firewall.metrics, port=args.metrics_port)
-        print(f"Prometheus metrics on :{server.server_address[1]}/metrics")
+        server = start_metrics_server(
+            firewall.metrics, host=metrics_host, port=metrics_port,
+            insecure=args.insecure_metrics,
+            tls_cert=args.metrics_tls_cert, tls_key=args.metrics_tls_key)
+        scheme = "https" if args.metrics_tls_cert else "http"
+        print(f"Prometheus metrics on "
+              f"{scheme}://{server.server_address[0]}:{server.server_address[1]}/metrics")
     try:
         if args.mode == "live":
             if args.queue_bypass:

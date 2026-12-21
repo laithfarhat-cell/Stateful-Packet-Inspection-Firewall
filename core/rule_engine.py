@@ -32,7 +32,8 @@ MAX_RULES = 1000
 ALLOWED_SINK_KEYS = {"url", "batch_events", "batch_seconds", "queue_size", "timeout_seconds"}
 
 ALLOWED_TOP_KEYS = {"default_policy", "rules", "internal_networks", "tcp_loose", "limits",
-                    "scan_detection", "sinks", "checksum_validation", "rst_policy"}
+                    "scan_detection", "sinks", "checksum_validation", "rst_policy", "metrics"}
+ALLOWED_METRICS_KEYS = {"host", "port"}
 # SEC-1: checksum gate before any conntrack side effect; RFC 5961 RST policy.
 VALID_CHECKSUM_MODES = ("strict", "skip_local", "off")
 VALID_RST_POLICIES = ("rfc5961", "permissive", "strict")
@@ -225,6 +226,39 @@ def _parse_sinks(data):
     return {"http": out}
 
 
+def _parse_metrics(data):
+    """Validate the optional ``metrics:`` block (SEC-3). None when absent.
+
+    The bearer token is deliberately NOT a valid key: secrets live only in
+    the SPI_METRICS_TOKEN environment variable.
+    """
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise RuleValidationError(
+            f"metrics: must be a mapping, got {type(data).__name__}")
+    if "token" in data:
+        raise RuleValidationError(
+            "metrics.token: secrets must not be stored in rules.yaml -- "
+            "put the bearer token in the SPI_METRICS_TOKEN environment "
+            "variable instead")
+    unknown = set(data) - ALLOWED_METRICS_KEYS
+    if unknown:
+        raise RuleValidationError(
+            f"metrics: unknown key(s): {', '.join(sorted(map(str, unknown)))} "
+            f"(allowed: {', '.join(sorted(ALLOWED_METRICS_KEYS))})")
+    out = {}
+    if "host" in data:
+        host = data["host"]
+        if not isinstance(host, str) or not host:
+            raise RuleValidationError("metrics.host: must be a non-empty string")
+        out["host"] = host
+    if "port" in data:
+        _check_port_number(data["port"], "metrics.port")
+        out["port"] = int(data["port"])
+    return out
+
+
 def _parse_limits(data) -> Limits:
     if data is None:
         return Limits()
@@ -303,7 +337,7 @@ class RuleEngine:
                  internal_networks: Optional[Iterable[str]] = None, tcp_loose: bool = False,
                  limits=None, scan=None, sinks=None,
                  checksum_validation: Optional[str] = None,
-                 rst_policy: Optional[str] = None):
+                 rst_policy: Optional[str] = None, metrics=None):
         default_u = str(default).upper()
         if default_u not in ALLOWED_ACTIONS:
             raise RuleValidationError(
@@ -340,6 +374,8 @@ class RuleEngine:
         self.scan = _parse_scan(scan)
         # Outbound event sinks (G6): None/absent keeps the sink OFF.
         self.sinks = _parse_sinks(sinks)
+        # SEC-3: optional /metrics bind override (token lives in env only).
+        self.metrics_config = _parse_metrics(metrics)
         # Optional metrics hook: called with the matched rule's index (part 3).
         self.on_hit = None
         # CIDRs treated as "inside" when deriving packet direction (bug 1.2).
@@ -396,7 +432,8 @@ class RuleEngine:
                    data.get("limits"), data.get("scan_detection"),
                    data.get("sinks"),
                    checksum_validation=data.get("checksum_validation"),
-                   rst_policy=data.get("rst_policy"))
+                   rst_policy=data.get("rst_policy"),
+                   metrics=data.get("metrics"))
 
     @staticmethod
     def _port_match(rule_value, actual) -> bool:

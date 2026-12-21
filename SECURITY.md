@@ -52,6 +52,18 @@ path then runs unprivileged with only the already-open queue fd. Containers
 run with `cap_drop: ALL` + `NET_ADMIN`/`NET_RAW`, `no-new-privileges`, a
 read-only rootfs, and tmpfs `/tmp`.
 
+**Observability exposure (SEC-3).** `/metrics` used to bind `0.0.0.0` with
+no authentication, letting anyone who could reach the port read firewall
+telemetry (topology, drop reasons, rule hit counts). It now binds
+`127.0.0.1` by default; a non-loopback bind refuses to start unless
+`SPI_METRICS_TOKEN` is set (bearer auth via `hmac.compare_digest`, empty
+`401`s) or the operator explicitly passes `--insecure-metrics` (prominent
+startup + hourly warning). Optional TLS >= 1.2 (`--metrics-tls-cert/key`),
+GET-only handling, a 5 s socket timeout, capped headers, no `Server`
+version disclosure, and label hygiene (no raw IPs/ports in any metric
+label) bound the blast radius. `/healthz` remains unauthenticated but
+returns only the exact body `ok`.
+
 **Out of scope.** Application-layer (L7) inspection, peer authentication,
 anti-spoofing beyond directional policy, exactly-once telemetry, clustered
 HA, and OS/kernel-level attacks by a co-tenant with root.

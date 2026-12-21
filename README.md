@@ -210,7 +210,55 @@ flows are not installed. Useful to rehearse a policy against production traffic.
 ### Metrics (`--metrics-port`)
 
 `--metrics-port 9090` serves Prometheus text format at `GET /metrics` (and
-`GET /healthz`) on `0.0.0.0`. Families:
+`GET /healthz`). **SEC-3 hardening:**
+
+* **Default bind is `127.0.0.1`.** Override with `--metrics-host` or
+  rules.yaml `metrics: {host: ..., port: ...}` (the schema rejects a
+  `metrics.token` key -- secrets belong in the environment only).
+* **A non-loopback bind requires a bearer token** from the
+  `SPI_METRICS_TOKEN` environment variable; otherwise the server *refuses to
+  start*. The explicit opt-out `--insecure-metrics` starts it anyway and
+  logs a prominent warning at startup and hourly (do not use it on a
+  reachable network). Whenever a token is configured it is required for
+  `/metrics` (`Authorization: Bearer ...`, compared with
+  `hmac.compare_digest`; failures get an empty `401`).
+* `/healthz` stays unauthenticated with the exact body `ok` -- no metrics,
+  versions, or configuration.
+* Optional TLS: `--metrics-tls-cert` + `--metrics-tls-key` (PEM pair,
+  minimum TLS 1.2).
+* Handler hardening: GET only (other methods `405`), 5 s socket timeout,
+  capped header sizes (`431`), request bodies ignored, no `Server` version
+  header, quiet logging.
+* No metric label contains raw IPs or ports (labels are verdict, reason,
+  rule index, state, stream, protocol, and histogram buckets only).
+
+Prometheus scrape example with bearer auth and TLS:
+
+```yaml
+scrape_configs:
+  - job_name: spi-firewall
+    scheme: https
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/spi_metrics_token
+    tls_config:
+      ca_file: /etc/prometheus/spi_metrics_ca.pem   # or the server cert
+      server_name: firewall.example
+    static_configs:
+      - targets: ["firewall.example:9090"]
+```
+
+For the default loopback HTTP bind use `targets: ["127.0.0.1:9090"]` with no
+`authorization`/`scheme` blocks.
+
+**Migration note (SEC-3):** the default bind changed from `0.0.0.0` (open,
+unauthenticated) to `127.0.0.1`. Local scrapers are unaffected. Remote
+scraping now needs `SPI_METRICS_TOKEN` in the service environment plus an
+explicit `--metrics-host` (or rules.yaml `metrics.host`) -- or the
+discouraged `--insecure-metrics`. The container healthcheck keeps working
+because it probes `127.0.0.1` from inside the container.
+
+Families:
 
 | Metric | Type | Labels |
 |--------|------|--------|
