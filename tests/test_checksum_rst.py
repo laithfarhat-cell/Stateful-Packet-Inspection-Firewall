@@ -309,6 +309,22 @@ def _ip_str(n: int) -> str:
     return socket.inet_ntoa(struct.pack("!I", n))
 
 
+def _expected_wire_checksum(raw_sum: int, proto_sel: int) -> int:
+    """Map a raw ones-complement sum to the value that belongs on the wire.
+
+    RFC 768 (IPv4 UDP): a checksum that computes to 0 is transmitted as
+    0xFFFF, because 0 means "not computed". RFC 2460 §8.1 does the same
+    for IPv6 UDP (0 is illegal there). scapy's ``UDP.post_build`` applies
+    the identical rewrite (``if ck == 0: ck = 0xFFFF``). TCP, ICMP and the
+    IPv4 header have no such rule, so their wire value is the raw sum.
+    ``proto_sel`` selects the branch of ``test_checksum_agrees_with_scapy``
+    (2 = IPv4 UDP); extend here if a v6-UDP branch is ever added.
+    """
+    if proto_sel == 2 and raw_sum == 0:
+        return 0xFFFF
+    return raw_sum
+
+
 @given(
     st.integers(0, 2**32 - 1),
     st.integers(0, 2**32 - 1),
@@ -364,7 +380,59 @@ def test_checksum_agrees_with_scapy(src_n, dst_n, seq, ack, sport, dport,
         assert mine_ip == int.from_bytes(scapy_ip_field, "big")
     seg_zeroed = seg[:offset] + b"\x00\x00" + seg[offset + 2:]
     mine = internet_checksum(pseudo + seg_zeroed)
-    assert mine == int.from_bytes(scapy_field, "big")
-    # And the verifier accepts the untouched wire bytes.
+    # Compare against the *wire encoding* of our sum: for IPv4 UDP a raw
+    # sum of 0 goes on the wire as 0xFFFF (RFC 768), which is exactly what
+    # scapy stored -- comparing the raw sum directly failed CI with
+    # "assert 0 == 65535" when hypothesis drew such a packet.
+    assert _expected_wire_checksum(mine, proto_sel) == \
+        int.from_bytes(scapy_field, "big")
+    # And the verifier accepts the untouched wire bytes (both encodings of
+    # a zero-sum checksum fold to 0xFFFF, so the validator accepts each).
     from core.checksum import validate_ip_checksums
     assert validate_ip_checksums(raw) is None
+
+
+def test_udp_zero_checksum_wire_encoding_rfc768():
+    """Deterministic pin for the RFC 768 zero-UDP case CI hit on main.
+
+    Craft an IPv4/UDP datagram whose checksum computes to exactly 0:
+    scapy puts 0xFFFF on the wire while the raw sum is 0. The equivalence
+    test must compare the wire encodings, and the production validator
+    must accept the packet (it does -- both encodings verify).
+    """
+
+    def _ip(n: int) -> str:
+        return socket.inet_ntoa(struct.pack("!I", n))
+
+    def _fold(data: bytes) -> int:
+        if len(data) % 2:
+            data += b"\x00"
+        s = sum(int.from_bytes(data[i:i + 2], "big")
+                for i in range(0, len(data), 2))
+        while s >> 16:
+            s = (s & 0xFFFF) + (s >> 16)
+        return s
+
+    src_n, dst_n, sport, dport = 0, 3084012, 65535, 65535
+    # Zero payload first, then choose the payload word W = ~base_sum so the
+    # final ones-complement sum folds to 0xFFFF, i.e. checksum 0.
+    base = bytes(IP(src=_ip(src_n), dst=_ip(dst_n)) /
+                 UDP(sport=sport, dport=dport) / b"\x00\x00\x00\x00")
+    seg0 = base[20:]
+    pseudo0 = base[12:20] + b"\x00\x11" + struct.pack("!H", len(seg0))
+    word = (~_fold(pseudo0 + seg0[:6] + b"\x00\x00" + seg0[8:])) & 0xFFFF
+
+    payload = struct.pack("!H", word) + b"\x00\x00"
+    raw = bytes(IP(src=_ip(src_n), dst=_ip(dst_n)) /
+                UDP(sport=sport, dport=dport) / payload)
+    seg = raw[20:]
+    pseudo = raw[12:20] + b"\x00\x11" + struct.pack("!H", len(seg))
+    seg_zeroed = seg[:6] + b"\x00\x00" + seg[8:]
+    mine = internet_checksum(pseudo + seg_zeroed)
+    wire_field = int.from_bytes(seg[6:8], "big")
+
+    assert mine == 0, f"raw sum should be 0, got {mine}"
+    assert wire_field == 0xFFFF, f"scapy should store 0xFFFF, got {wire_field:#06x}"
+    assert _expected_wire_checksum(mine, 2) == wire_field
+    from core.checksum import validate_ip_checksums
+    assert validate_ip_checksums(raw) is None, "validator must accept RFC 768 encoding"
