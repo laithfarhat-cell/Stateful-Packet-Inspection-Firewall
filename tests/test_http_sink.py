@@ -143,7 +143,9 @@ def test_503_retries_then_drops(stub):
     for i in range(10):
         sink.offer(ev(i))
     assert wait_until(lambda: stub.request_count >= 3)
-    time.sleep(0.15)   # no fourth attempt may appear
+    # Once the drop is counted the retry budget (attempts=3) is exhausted,
+    # so a fourth attempt is structurally impossible -- no grace sleep.
+    assert wait_until(lambda: metric_count(metrics, "http_dropped") == 10)
     sink.close()
     assert stub.request_count == 3, f"expected exactly 3 attempts, got {stub.request_count}"
     assert metric_count(metrics, "http_dropped") == 10
@@ -158,12 +160,12 @@ def test_401_disables_sink(stub):
     for i in range(5):
         sink.offer(ev(i))
     assert wait_until(lambda: stub.request_count >= 1)
-    time.sleep(0.1)
-    assert not sink.enabled
-    # Further events are refused without any network traffic.
+    assert wait_until(lambda: not sink.enabled), "401 must disable the sink"
+    # Further events are refused without any network traffic: offer() on a
+    # disabled sink returns synchronously (core/sink.py), so no wait is
+    # needed before asserting that nothing new was POSTed.
     for i in range(10):
         sink.offer(ev(100 + i))
-    time.sleep(0.1)
     sink.close()
     assert stub.request_count == 1, "disabled sink must not POST again"
     assert metric_count(metrics, "http_disabled") == 1

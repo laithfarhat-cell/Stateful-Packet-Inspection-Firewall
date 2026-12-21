@@ -9,3 +9,4 @@ firewall_events.json
 
 # Editable-install build artifacts
 *.egg-info/
+reports/

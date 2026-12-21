@@ -3,6 +3,12 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: "Times to run the container test suite (flake proof)"
+        required: false
+        default: "1"
 
 jobs:
   test:
@@ -33,8 +39,17 @@ jobs:
       - name: Pytest
         # ci_pytest.py runs pytest and turns FAILED/ERROR lines into
         # ::error:: annotations (job logs may be unreachable from
-        # restricted networks; annotations are not).
-        run: python scripts/ci_pytest.py
+        # restricted networks; annotations are not). Extra args are
+        # forwarded verbatim: -rA shows every result (skips included)
+        # and the JUnit XML feeds the uploaded artifact.
+        run: python scripts/ci_pytest.py --junitxml=reports/junit.xml -rA
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-junit-${{ matrix.os }}-py${{ matrix.python }}
+          path: reports/
+          if-no-files-found: warn
 
   container-live-smoke:
     name: container build + replay + NFQUEUE live smoke
@@ -44,9 +59,34 @@ jobs:
       - name: Build image
         run: docker build -t spi-firewall .
       - name: Test suite inside container
+        # `repeat` (workflow_dispatch input, default 1) re-runs the suite
+        # N times and fails on the first failure -- the flake proof for
+        # timing-sensitive tests. JUnit XML is written to a bind-mounted
+        # reports/ so it survives the container.
         run: |
-          docker run --rm --entrypoint bash spi-firewall -c \
-            "pip install -q '.[test]' && python -m pytest -q"
+          REPEAT="${{ github.event.inputs.repeat || '1' }}"
+          mkdir -p reports
+          docker build -t spi-firewall-test - <<'EOF'
+          FROM spi-firewall
+          RUN pip install -q '.[test]'
+          EOF
+          i=1
+          while [ "$i" -le "$REPEAT" ]; do
+            echo "::group::container suite run $i/$REPEAT"
+            docker run --rm --entrypoint bash -v "$PWD/reports:/reports" \
+              spi-firewall-test -c \
+              "python -m pytest -q -rA --junitxml=/reports/junit-container-$i.xml" \
+              || exit 1
+            echo "::endgroup::"
+            i=$((i + 1))
+          done
+      - name: Upload container JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-junit-container
+          path: reports/
+          if-no-files-found: warn
       - name: Replay smoke inside container
         run: |
           docker run --rm --entrypoint bash spi-firewall -c \
