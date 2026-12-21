@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 firewall_events.json
 *.pcap
+# Phase 0.1 committed regression fixtures are intentionally tracked:
+!tests/fixtures/*.pcap
 
 # Editable-install build artifacts
 *.egg-info/
