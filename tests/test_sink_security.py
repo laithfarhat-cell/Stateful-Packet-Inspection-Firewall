@@ -125,7 +125,10 @@ def _handshake(server_ctx, client_ctx, server_hostname="localhost"):
             socket.create_connection(("127.0.0.1", port), timeout=5),
             server_hostname=server_hostname) as conn:
         peer = conn.getpeercert()
-    thread.join(timeout=5)
+        # Keep the TCP connection open until the server thread finished its
+        # wrap_socket(): closing first made Windows abort the connection
+        # (10053) while the server was still completing the handshake.
+        thread.join(timeout=5)
     return peer, outcome
 
 
