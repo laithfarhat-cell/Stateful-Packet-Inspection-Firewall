@@ -10,3 +10,6 @@ firewall_events.json
 # Editable-install build artifacts
 *.egg-info/
 reports/
+
+# CI live-lab working outputs (uploaded as artifacts; curated copies land in lab/results/)
+lab-out/

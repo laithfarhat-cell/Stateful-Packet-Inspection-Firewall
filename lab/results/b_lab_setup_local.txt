@@ -1,0 +1,92 @@
+### B-lab local run 2026-12-22T08:17:38Z
+
+## setup.sh
+== creating namespaces ==
+== veth pairs ==
+== IPv4 addressing ==
+== IPv6 addressing (2001:db8::/32 only) ==
+== bring up + forwarding ==
+== topology ==
+
+  spi-client                          spi-server
+  c-eth                               s-eth
+  192.0.2.10/24                       203.0.113.10/24
+  2001:db8:1::10/64                   2001:db8:2::10/64
+      |                                   |
+      | veth                              | veth
+      |                                   |
+  fw-c |                             | fw-s
+      +-------- [ spi-fw ] ----------+
+               192.0.2.1/24 (fw-c)   203.0.113.1/24 (fw-s)
+               198.51.100.1/24 (fw-a)
+               2001:db8:1::1  2001:db8:2::1  2001:db8:3::1
+               ipv4.forward=1  ipv6.forward=1
+                     |
+  fw-a |            |
+      +--- [ spi-attacker ]
+          a-eth 198.51.100.10/24
+                 2001:db8:3::10/64
+
+== namespaces ==
+spi-attacker (id: 2)
+spi-client (id: 0)
+spi-fw (id: 3)
+spi-server (id: 1)
+setup.sh: OK
+
+## connectivity (no firewall rules yet -- bare forward)
+-- ping4 client->server --
+--- 203.0.113.10 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2047ms
+rtt min/avg/max/mdev = 0.043/0.055/0.066/0.009 ms
+-- ping6 client->server --
+ping: connect: Network is unreachable
+-- ping4 attacker->server --
+--- 203.0.113.10 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss, time 1031ms
+rtt min/avg/max/mdev = 0.046/0.053/0.061/0.007 ms
+-- ping4 server->client (reverse) --
+--- 192.0.2.10 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss, time 1015ms
+rtt min/avg/max/mdev = 0.039/0.046/0.053/0.007 ms
+
+## re-run setup.sh (idempotency: must tear existing down first)
+existing spi-* namespaces found -> tearing down first
+== creating namespaces ==
+== namespaces ==
+setup.sh: OK
+-- ping6 client->server after fix --
+--- 2001:db8:2::10 ping statistics ---
+3 packets transmitted, 1 received, 66.6667% packet loss, time 2043ms
+rtt min/avg/max/mdev = 0.055/0.055/0.055/0.000 ms
+-- ping6 attacker->server --
+--- 2001:db8:2::10 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss, time 1030ms
+rtt min/avg/max/mdev = 0.040/0.047/0.055/0.007 ms
+
+## setup v3 (DAD sysctls before addrs + per-iface)
+existing spi-* namespaces found -> tearing down first
+setup.sh: OK
+-- ping6 c->s (must be 0% on first run) --
+3 packets transmitted, 3 received, 0% packet loss, time 2041ms
+rtt min/avg/max/mdev = 0.044/0.055/0.065/0.008 ms
+-- ping6 s->c --
+2 packets transmitted, 2 received, 0% packet loss, time 1015ms
+rtt min/avg/max/mdev = 0.035/0.057/0.080/0.022 ms
+-- ping6 a->c --
+2 packets transmitted, 2 received, 0% packet loss, time 1014ms
+rtt min/avg/max/mdev = 0.049/0.065/0.081/0.016 ms
+
+## teardown.sh
+== ip netns list (spi-* leftovers) ==
+(none)
+== nft list ruleset (lab leftovers) ==
+(no lab artifacts)
+teardown.sh: OK -- zero leftovers
+
+## teardown again (idempotent)
+== ip netns list (spi-* leftovers) ==
+(none)
+== nft list ruleset (lab leftovers) ==
+(no lab artifacts)
+teardown.sh: OK -- zero leftovers

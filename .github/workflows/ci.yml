@@ -189,3 +189,50 @@ jobs:
         with:
           name: sbom-cyclonedx
           path: sbom.cdx.json
+
+  live-lab:
+    name: live lab (netns setup -> teardown)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install lab packages
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[test]"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            iproute2 nftables iptables ethtool
+      - name: Setup lab topology
+        shell: bash
+        run: mkdir -p lab-out && sudo bash lab/setup.sh 2>&1 | tee lab-out/01-setup.txt
+      - name: Dual-stack connectivity proof
+        shell: bash
+        run: |
+          {
+            echo "-- ping4 client->server --"
+            sudo ip netns exec spi-client ping -c 3 -W 2 203.0.113.10
+            echo "-- ping6 client->server --"
+            sudo ip netns exec spi-client ping -6 -c 3 -W 2 2001:db8:2::10
+            echo "-- ping4 attacker->server --"
+            sudo ip netns exec spi-attacker ping -c 2 -W 2 203.0.113.10
+          } 2>&1 | tee lab-out/02-connectivity.txt
+      - name: Environment report
+        shell: bash
+        run: sudo bash lab/env_report.sh 2>&1 | tee lab-out/03-env-report.txt
+      - name: Teardown + zero-leftover proof
+        if: always()
+        shell: bash
+        run: |
+          sudo bash lab/teardown.sh 2>&1 | tee lab-out/04-teardown.txt
+          echo "-- final ip netns list --" | tee -a lab-out/04-teardown.txt
+          ip netns list 2>&1 | tee -a lab-out/04-teardown.txt || true
+      - name: Upload lab artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-lab-b-lab
+          path: lab-out/
