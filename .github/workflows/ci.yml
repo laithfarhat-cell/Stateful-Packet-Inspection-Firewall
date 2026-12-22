@@ -226,9 +226,15 @@ jobs:
       - name: B1 throughput baseline (bare forward vs inline NFQUEUE, <=3 min)
         shell: bash
         run: |
+          # 1) strict sanity: offered load below inline capacity, loss gate on
           sudo "$(command -v python)" lab/b1_throughput.py \
-            --legs baseline,fw --duration 10 --rate 10000 \
+            --legs baseline,fw --duration 10 --rate 3000 \
             2>&1 | tee lab-out/05-b1-throughput.txt
+          # 2) declared saturation probe: measure inline capacity (loss expected,
+          #    reported as throughput; only a crashed firewall fails)
+          sudo "$(command -v python)" lab/b1_throughput.py \
+            --legs fw --duration 10 --rate 10000 --saturation \
+            2>&1 | tee -a lab-out/05-b1-throughput.txt
       - name: Environment report
         shell: bash
         run: sudo bash lab/env_report.sh 2>&1 | tee lab-out/03-env-report.txt

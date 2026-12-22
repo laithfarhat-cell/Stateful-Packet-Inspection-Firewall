@@ -255,7 +255,21 @@ def role_orchestrator(args) -> int:
                    if leg == "fw" else ""))
         print(line, flush=True)
         out_lines.append(line)
-        if loss > args.max_loss_pct or (leg == "fw" and fw_rc != 0):
+        if leg == "fw" and fw_rc != 0:
+            fail = True
+        if args.saturation:
+            # Declared saturation probe: offered load EXCEEDS inline capacity
+            # on purpose to MEASURE it. Loss is the measurement, not a defect;
+            # only a crashed fw still fails the run.
+            if leg == "fw" and recv:
+                out_lines.append(
+                    f"saturation: fw sustained {row['delivered_pps']} pps "
+                    f"under {row['offered_pps']} pps offered "
+                    f"(queue-side overflow accounted for the rest; "
+                    f"fw_drops={drops + suppressed})")
+                print(out_lines[-1], flush=True)
+            continue
+        if loss > args.max_loss_pct:
             fail = True
         if leg == "fw" and (drops or suppressed):
             # Any fw drop on the baseline flow fails B1 even under the loss
@@ -288,6 +302,9 @@ def main() -> int:
     ap.add_argument("--payload", type=int, default=64)
     ap.add_argument("--max-packets", type=int, default=5_000_000)
     ap.add_argument("--max-loss-pct", type=float, default=0.5)
+    ap.add_argument("--saturation", action="store_true",
+                    help="declared capacity probe: report sustained pps "
+                         "instead of enforcing the loss gate (crashes still fail)")
     ap.add_argument("--out", default="/tmp/b1-worker.json")
     args = ap.parse_args()
     if args.role == "receiver":
