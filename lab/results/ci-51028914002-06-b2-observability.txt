@@ -1,0 +1,14 @@
+Traceback (most recent call last):
+  File "/home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/lab/b2_observability.py", line 377, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/lab/b2_observability.py", line 373, in main
+    return role_orchestrator(args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/lab/b2_observability.py", line 239, in role_orchestrator
+    unauth = _run(["ip", "netns", "exec", "spi-fw", py, "-c",
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/lab/b2_observability.py", line 50, in _run
+    return subprocess.run(cmd, check=False, text=True, capture_output=True, **kw)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: subprocess.run() got multiple values for keyword argument 'text'
