@@ -193,6 +193,8 @@ jobs:
   live-lab:
     name: live lab (netns setup -> teardown)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # commit lab/results/* (run outputs) back to the branch
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -202,10 +204,11 @@ jobs:
         shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[test]"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            iproute2 nftables iptables ethtool
+            iproute2 nftables iptables ethtool \
+            build-essential pkg-config libnetfilter-queue-dev
+          pip install -e ".[test,live]"
       - name: Setup lab topology
         shell: bash
         run: mkdir -p lab-out && sudo bash lab/setup.sh 2>&1 | tee lab-out/01-setup.txt
@@ -220,6 +223,12 @@ jobs:
             echo "-- ping4 attacker->server --"
             sudo ip netns exec spi-attacker ping -c 2 -W 2 203.0.113.10
           } 2>&1 | tee lab-out/02-connectivity.txt
+      - name: B1 throughput baseline (bare forward vs inline NFQUEUE, <=3 min)
+        shell: bash
+        run: |
+          sudo "$(command -v python)" lab/b1_throughput.py \
+            --legs baseline,fw --duration 10 --rate 20000 \
+            2>&1 | tee lab-out/05-b1-throughput.txt
       - name: Environment report
         shell: bash
         run: sudo bash lab/env_report.sh 2>&1 | tee lab-out/03-env-report.txt
@@ -230,9 +239,29 @@ jobs:
           sudo bash lab/teardown.sh 2>&1 | tee lab-out/04-teardown.txt
           echo "-- final ip netns list --" | tee -a lab-out/04-teardown.txt
           ip netns list 2>&1 | tee -a lab-out/04-teardown.txt || true
+      - name: Commit run outputs to lab/results/
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p lab/results
+          shopt -s nullglob
+          for f in lab-out/*.txt; do
+            base="$(basename "$f" .txt)"
+            cp "$f" "lab/results/ci-${GITHUB_RUN_ID}-${base}.txt"
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin "$GITHUB_REF_NAME" || true
+          git add lab/results
+          if git diff --cached --quiet; then
+            echo "no new lab results to commit"
+          else
+            git commit -m "ci-results(B1): live-lab run ${GITHUB_RUN_ID} [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
       - name: Upload lab artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: live-lab-b-lab
+          name: live-lab-results
           path: lab-out/
