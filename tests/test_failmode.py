@@ -68,7 +68,7 @@ def test_internal_error_event_written(tmp_path, monkeypatch):
     crash_the_policy(fw, monkeypatch)
     fw.inspect(syn())
     fw.event_log.close()
-    with open(tmp_path / "events.json") as fh:
+    with open(tmp_path / "events.json", encoding="utf-8") as fh:
         lines = [l for l in fh.read().splitlines() if l.strip()]
     last = __import__("json").loads(lines[-1])
     assert last["event"]["action"] == "INTERNAL_ERROR"

@@ -20,7 +20,7 @@ def test_buffered_writes_flush_when_buffer_fills(tmp_path):
     # Buffered: nothing on disk yet.
     assert not path.exists()
     log.write(drop_event(3))  # 4th fills the buffer
-    lines = path.read_text().strip().splitlines()
+    lines = path.read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) == 4
     log.close()
 
@@ -33,7 +33,7 @@ def test_flush_interval_via_clock(tmp_path):
     assert not path.exists()
     now[0] += 2.0
     log.write(drop_event(1))  # interval elapsed -> previous write flushed first
-    lines = path.read_text().strip().splitlines()
+    lines = path.read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) == 2
     log.close()
 
@@ -50,7 +50,7 @@ def test_size_based_rotation(tmp_path):
     # Original file rotated, not grown unbounded.
     assert path.stat().st_size < 400
     # Rotated content is preserved as valid JSON records.
-    backup_records = [json.loads(l) for l in backup.read_text().strip().splitlines()]
+    backup_records = [json.loads(l) for l in backup.read_text(encoding="utf-8").strip().splitlines()]
     assert backup_records, "backup must contain rotated events"
     assert all(r["event"]["reason"] == "POLICY_DEFAULT_DENY" for r in backup_records)
 
@@ -60,7 +60,7 @@ def test_ecs_field_format(tmp_path):
     log = EventLog(path, buffer_size=1, rate=0)
     log.write(drop_event())
     log.close()
-    record = json.loads(path.read_text().strip().splitlines()[-1])
+    record = json.loads(path.read_text(encoding="utf-8").strip().splitlines()[-1])
     assert record["@timestamp"] == "2026-01-01T00:00:00+00:00"
     assert record["event"]["reason"] == "POLICY_DEFAULT_DENY"
     assert record["event"]["category"] == ["network"]
@@ -84,7 +84,7 @@ def test_rate_limit_suppresses_and_summarizes(tmp_path):
     now[0] += 1.0
     assert log.write(drop_event(9)) is True
     log.close()
-    records = [json.loads(l) for l in path.read_text().strip().splitlines()]
+    records = [json.loads(l) for l in path.read_text(encoding="utf-8").strip().splitlines()]
     assert len(records) == 4  # 2 allowed + 1 summary + 1 new after refill
     kinds = [r["event"]["action"] for r in records]
     assert "log_rate_limited" in kinds
@@ -104,7 +104,7 @@ def test_interceptor_drops_go_through_event_log(tmp_path):
     assert fw.events[0]["reason"] == "POLICY_DEFAULT_DENY"
     # ...while the file is ECS-formatted.
     fw.event_log.close()
-    record = json.loads((tmp_path / "events.json").read_text().strip().splitlines()[-1])
+    record = json.loads((tmp_path / "events.json").read_text(encoding="utf-8").strip().splitlines()[-1])
     assert record["event"]["reason"] == "POLICY_DEFAULT_DENY"
     assert record["source"]["ip"] == "10.0.0.1"
 
@@ -148,7 +148,7 @@ def test_cli_replay_flushes_events_on_exit(tmp_path):
     assert "DROP" in r.stdout
     # Without an explicit close/flush this file never appears for short replays.
     assert events.exists(), "events file must exist after the CLI exits"
-    lines = [l for l in events.read_text().splitlines() if l.strip()]
+    lines = [l for l in events.read_text(encoding="utf-8").splitlines() if l.strip()]
     assert lines, "buffered drop events must be flushed on exit"
     import json
     last = json.loads(lines[-1])

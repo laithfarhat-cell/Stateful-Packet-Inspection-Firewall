@@ -84,7 +84,7 @@ def assert_full_session_accepted(tmp_path, packets, name):
     assert out["stats"] == {"packets": len(packets), "inspected": len(packets), "non_ip": 0}
     # No drop events were logged for this capture.
     events = (tmp_path / f"{name}_events.json")
-    assert not events.exists() or events.read_text().strip() == ""
+    assert not events.exists() or events.read_text(encoding="utf-8").strip() == ""
 
 
 def test_replay_ethernet_handshake_data_fin_accepted(tmp_path):

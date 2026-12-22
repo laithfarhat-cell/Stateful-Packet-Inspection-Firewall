@@ -1,0 +1,32 @@
+== creating namespaces ==
+== veth pairs ==
+== IPv4 addressing ==
+== IPv6 addressing (2001:db8::/32 only) ==
+== bring up + forwarding ==
+== topology ==
+
+  spi-client                          spi-server
+  c-eth                               s-eth
+  192.0.2.10/24                       203.0.113.10/24
+  2001:db8:1::10/64                   2001:db8:2::10/64
+      |                                   |
+      | veth                              | veth
+      |                                   |
+  fw-c |                             | fw-s
+      +-------- [ spi-fw ] ----------+
+               192.0.2.1/24 (fw-c)   203.0.113.1/24 (fw-s)
+               198.51.100.1/24 (fw-a)
+               2001:db8:1::1  2001:db8:2::1  2001:db8:3::1
+               ipv4.forward=1  ipv6.forward=1
+                     |
+  fw-a |            |
+      +--- [ spi-attacker ]
+          a-eth 198.51.100.10/24
+                 2001:db8:3::10/64
+
+== namespaces ==
+spi-attacker (id: 2)
+spi-client (id: 0)
+spi-fw (id: 3)
+spi-server (id: 1)
+setup.sh: OK

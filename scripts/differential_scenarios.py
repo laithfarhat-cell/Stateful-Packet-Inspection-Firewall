@@ -54,7 +54,7 @@ rules:
   - {{priority: 11, protocol: UDP, dst_port: [{UDP_PORT}], state: NEW, action: ACCEPT}}
   - {{priority: 12, protocol: TCP, dst_port: [80], state: NEW, action: ACCEPT}}
   - {{priority: 13, protocol: TCP, dst_port: [443], state: NEW, action: ACCEPT}}
-""")
+""", encoding="utf-8")
 
 
 def setup_iptables() -> None:

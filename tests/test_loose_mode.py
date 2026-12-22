@@ -73,7 +73,7 @@ def test_loose_mode_still_rejects_illegal_flags_and_syn(tmp_path):
 
 def test_tcp_loose_config_from_rules_yaml(tmp_path):
     path = tmp_path / "rules.yaml"
-    path.write_text("default_policy: DROP\ntcp_loose: true\nrules: []\n")
+    path.write_text("default_policy: DROP\ntcp_loose: true\nrules: []\n", encoding="utf-8")
     engine = RuleEngine.from_file(path)
     assert engine.tcp_loose is True
     fw = PacketInterceptor(engine, event_path=tmp_path / "e.json")
@@ -87,7 +87,7 @@ def test_tcp_loose_defaults_off_and_validates(tmp_path):
     engine = RuleEngine.from_file(REPO_ROOT / "rules.yaml")
     assert engine.tcp_loose is False
     path = tmp_path / "bad.yaml"
-    path.write_text("default_policy: DROP\ntcp_loose: maybe\nrules: []\n")
+    path.write_text("default_policy: DROP\ntcp_loose: maybe\nrules: []\n", encoding="utf-8")
     with pytest.raises(RuleValidationError) as exc:
         RuleEngine.from_file(path)
     assert "tcp_loose" in str(exc.value)

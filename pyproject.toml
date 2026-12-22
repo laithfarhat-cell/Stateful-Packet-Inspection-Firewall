@@ -12,7 +12,7 @@ dependencies = ["scapy>=2.5,<3", "PyYAML>=6,<7", "rich>=13.7,<15"]
 
 [project.optional-dependencies]
 live = ["NetfilterQueue>=1.1; sys_platform == 'linux'"]
-test = ["pytest>=9.0.3,<10", "hypothesis>=6,<7"]
+test = ["pytest>=9.0.3,<10", "hypothesis>=6,<7", "cryptography>=50,<52"]
 dev = ["ruff>=0.17,<1", "mypy>=1.10,<3", "pip-audit>=2.7,<3", "cyclonedx-bom>=9,<10", "setuptools>=84.1.0"]
 
 [project.scripts]
@@ -31,7 +31,11 @@ line-length = 120
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I"]
+# PLW1514 (unspecified-encoding) is still preview-only in ruff 0.17,
+# hence preview = true; it guards open()/Path.read_text/write_text
+# against locale-dependent (cp1252) decoding on Windows.
+select = ["E", "F", "W", "I", "PLW1514"]
+preview = true
 ignore = [
     "E501",   # line length: the compact style predates the linter
     "E731",   # lambda assignments are used deliberately in a few places
@@ -39,6 +43,11 @@ ignore = [
     "E701",   # single-line compound statements are the house style
     "E702",   # single-line statement pairs are the house style
     "E741",   # ambiguous names (l) exist in a couple of tight loops
+    # The codes below only fire in preview mode (their stable versions
+    # never fired on this codebase); they are ignored so enabling
+    # preview for PLW1514 does not silently reformat legacy style.
+    "E225", "E226", "E227", "E231",
+    "E302", "E303", "E305", "E306",
 ]
 
 [tool.mypy]

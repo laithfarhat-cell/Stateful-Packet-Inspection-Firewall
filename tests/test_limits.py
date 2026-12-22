@@ -128,21 +128,21 @@ def test_rate_limit_disabled_by_default(tmp_path):
 
 def test_limits_schema_validation(tmp_path):
     path = tmp_path / "bad.yaml"
-    path.write_text("default_policy: DROP\nlimits:\n  max_flowz: 10\nrules: []\n")
+    path.write_text("default_policy: DROP\nlimits:\n  max_flowz: 10\nrules: []\n", encoding="utf-8")
     with pytest.raises(RuleValidationError) as exc:
         RuleEngine.from_file(path)
     assert "max_flowz" in str(exc.value)
 
-    path.write_text("default_policy: DROP\nlimits:\n  max_flows: -5\nrules: []\n")
+    path.write_text("default_policy: DROP\nlimits:\n  max_flows: -5\nrules: []\n", encoding="utf-8")
     with pytest.raises(RuleValidationError):
         RuleEngine.from_file(path)
 
-    path.write_text("default_policy: DROP\nlimits:\n  rate_limit:\n    rate: 10\n    burst: 0\nrules: []\n")
+    path.write_text("default_policy: DROP\nlimits:\n  rate_limit:\n    rate: 10\n    burst: 0\nrules: []\n", encoding="utf-8")
     with pytest.raises(RuleValidationError) as exc:
         RuleEngine.from_file(path)
     assert "burst" in str(exc.value)
 
-    path.write_text("default_policy: DROP\nlimits:\n  rate_limit:\n    rate: 10\n    burst: 5\nrules: []\n")
+    path.write_text("default_policy: DROP\nlimits:\n  rate_limit:\n    rate: 10\n    burst: 5\nrules: []\n", encoding="utf-8")
     engine = RuleEngine.from_file(path)
     assert engine.limits.rate == 10
     assert engine.limits.burst == 5

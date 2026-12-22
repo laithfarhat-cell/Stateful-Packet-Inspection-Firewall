@@ -1,0 +1,8 @@
+### B1 offload probe 2026-12-22T08:49:00Z -- SEC-1 validator at fw capture point (spi-fw, fw-c, no BPF: libpcap absent)
+### b1_offload_probe: SEC-1 validator at fw capture point (fw-c)
+packets=14435 valid=0 invalid=14435 udp_checksum_field_zero=0
+reason UDP: 14435
+bad[1] first44=4500005c387140007f11c50ac000020acb00710a91ee270f0048fe6e50524f42452e2e2e2e2e2e2e2e2e2e2e
+bad[2] first44=4500005c387240007f11c509c000020acb00710a91ee270f0048fe6e50524f42452e2e2e2e2e2e2e2e2e2e2e
+bad[3] first44=4500005c387340007f11c508c000020acb00710a91ee270f0048fe6e50524f42452e2e2e2e2e2e2e2e2e2e2e
+verdict: OFFLOAD-CONFIRMED (middlebox sees bad checksums)

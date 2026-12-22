@@ -1,0 +1,7 @@
+### B1 local evidence 2026-12-22T08:31:10Z
+leg=baseline sent=119995 received=119995 loss=0.000% offered_pps=19999 delivered_pps=19999
+B1: PASS
+
+fw leg locally:
+exit3 expected: 'fw leg NOT RUNNABLE here -- NetfilterQueue package not installed (venue: CI live-lab; see lab/README.md)' -- plus this kernel lacks xt_NFQUEUE (see b_lab_env_report_local.txt)
+scapy-vs-plain-UDP sender note: scapy per-call send measured 30 pps vs plain UDP 360699 pps in spi-client (b1diag3), hence plain UDP sender.

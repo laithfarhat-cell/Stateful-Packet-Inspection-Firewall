@@ -1,0 +1,6 @@
+lab packet, valid checksum (first -> NEW)    -> ACCEPT reason=''
+lab packet, corrupted UDP csum (NEW flow)    -> DROP reason='BAD_CHECKSUM'
+same 5-tuple valid csum (now ESTABLISHED)    -> ACCEPT reason=''
+ESTABLISHED flow + corrupted csum            -> DROP reason='BAD_CHECKSUM'
+spoofed-src lab packet, valid csum           -> ACCEPT reason=''
+GATE CHAIN OK: lab policy admits traffic; SEC-1 drops bad bytes even mid-flow

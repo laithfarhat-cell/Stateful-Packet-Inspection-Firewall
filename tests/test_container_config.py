@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _compose() -> dict:
-    return yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    return yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
 
 
 def test_compose_security_opt_no_new_privileges():
@@ -60,7 +60,7 @@ def test_compose_healthcheck_hits_metrics_port():
 
 
 def test_dockerfile_installs_iptables_and_disables_bytecode():
-    dockerfile = (ROOT / "Dockerfile").read_text()
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert re.search(r"apt-get install[^&]*\biptables\b", dockerfile), (
         "Dockerfile must install iptables (CI smoke needs it without --privileged)")
     assert re.search(r"apt-get install[^&]*\biproute2\b", dockerfile), (
@@ -70,7 +70,7 @@ def test_dockerfile_installs_iptables_and_disables_bytecode():
 
 
 def test_ci_smoke_drops_privileges_instead_of_privileged():
-    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert not re.search(r"docker run[^\n]*--privileged", ci), (
         "CI smoke must not use --privileged")
     assert "--cap-drop ALL" in ci, "CI smoke must cap_drop ALL"
@@ -80,7 +80,7 @@ def test_ci_smoke_drops_privileges_instead_of_privileged():
 def test_ci_smoke_autoload_order_iptables_before_proc_check():
     """Inserting the NFQUEUE rule must precede the /proc availability check so
     the kernel autoloads xt_NFQUEUE (and its nfnetlink_queue dependency)."""
-    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     insert = ci.find("iptables -A SPI_SMOKE -j NFQUEUE")
     check = ci.find("/proc/net/netfilter/nfnetlink_queue")
     assert insert != -1 and check != -1, "smoke must insert the rule and check /proc"

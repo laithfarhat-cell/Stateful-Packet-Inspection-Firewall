@@ -27,7 +27,7 @@ def _open_append(path: Path) -> IO[str]:
     """
     mode = 0o600 if os.name == "posix" else 0o666
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, mode)
-    return os.fdopen(fd, "a")
+    return os.fdopen(fd, "a", encoding="utf-8")
 
 
 def ecs_event(event: Dict) -> Dict:
@@ -151,7 +151,9 @@ class EventLog:
                 logger.exception("HTTP sink offer failed (continuing locally)")
         if self._metrics is not None:
             self._metrics.inc("spi_eventlog_events", stream="written")
-        line = json.dumps(obj, sort_keys=True) + "\n"
+        # A3: human-readable JSONL -- non-ASCII stays literal UTF-8 (the
+        # file handle is pinned to utf-8); still one valid JSON doc/line.
+        line = json.dumps(obj, sort_keys=True, ensure_ascii=False) + "\n"
         self._buffer.append(line)
         self._buffered_bytes += len(line)
         if self._buffered_since is None:

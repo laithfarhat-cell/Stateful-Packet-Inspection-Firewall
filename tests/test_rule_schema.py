@@ -80,7 +80,7 @@ def test_single_int_any_and_default_still_work():
 
 def write_rules(tmp_path, text):
     path = tmp_path / "rules.yaml"
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     return path
 
 

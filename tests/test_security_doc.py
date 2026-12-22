@@ -16,7 +16,7 @@ REQUIRED_SECTIONS = [
 def test_security_md_exists_with_required_sections():
     path = ROOT / "SECURITY.md"
     assert path.exists(), "SECURITY.md is required"
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     positions = []
     for section in REQUIRED_SECTIONS:
         assert section in text, f"SECURITY.md must contain the section {section!r}"
@@ -28,7 +28,7 @@ def test_security_md_exists_with_required_sections():
 
 
 def test_security_md_covers_operational_anchors():
-    text = (ROOT / "SECURITY.md").read_text()
+    text = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
     # Privilege separation + hardening controls from G1/G5.
     assert "--drop-privileges" in text
     assert "no-new-privileges" in text
@@ -42,7 +42,7 @@ def test_security_md_covers_operational_anchors():
 
 
 def test_readme_links_security_md_from_production_deployment():
-    readme = (ROOT / "README.md").read_text()
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "## Production deployment" in readme, (
         "README must have a 'Production deployment' section")
     assert "[SECURITY.md](SECURITY.md)" in readme, (

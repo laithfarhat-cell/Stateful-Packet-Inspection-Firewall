@@ -35,7 +35,7 @@ def test_rules_count_over_limit_rejected_and_names_limit(tmp_path):
     rules = "\n".join(
         f"  - {{action: DROP, dst_port: {(i % 60000) + 1}}}" for i in range(1001))
     cfg = tmp_path / "many.yaml"
-    cfg.write_text(f"default_policy: DROP\nrules:\n{rules}\n")
+    cfg.write_text(f"default_policy: DROP\nrules:\n{rules}\n", encoding="utf-8")
     with pytest.raises(RuleValidationError, match="1000"):
         RuleEngine.from_file(cfg)
 
@@ -45,7 +45,7 @@ def test_exactly_at_limits_is_accepted(tmp_path):
     rules = "\n".join(
         f"  - {{action: DROP, dst_port: {(i % 60000) + 1}}}" for i in range(1000))
     cfg = tmp_path / "ok.yaml"
-    cfg.write_text(f"default_policy: DROP\nrules:\n{rules}\n")
+    cfg.write_text(f"default_policy: DROP\nrules:\n{rules}\n", encoding="utf-8")
     engine = RuleEngine.from_file(cfg)
     assert len(engine.rules) == 1000
 

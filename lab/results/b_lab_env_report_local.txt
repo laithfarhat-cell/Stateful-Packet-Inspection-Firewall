@@ -1,0 +1,64 @@
+
+## env_report (local sandbox, as root)
+### spi-lab env_report 2026-12-22T08:18:14Z
+
+-- kernel --
+Linux e2b.local 6.1.158+ #1 SMP PREEMPT_DYNAMIC Mon May 11 18:48:24 UTC 2026 x86_64 GNU/Linux
+
+-- distro --
+PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
+VERSION_ID="12"
+
+-- cpu --
+Architecture:                            x86_64
+CPU(s):                                  2
+Model name:                              Intel(R) Xeon(R) Processor @ 2.60GHz
+
+-- ram --
+               total        used        free      shared  buff/cache   available
+Mem:           3.8Gi       287Mi       3.3Gi       1.0Mi       525Mi       3.6Gi
+Swap:             0B          0B          0B
+
+-- python --
+Python 3.11.2
+Python 3.11.2
+pip 23.0.1 from /usr/lib/python3/dist-packages/pip (python 3.11)
+
+-- python deps --
+scapy: NOT AVAILABLE (ModuleNotFoundError)
+cryptography: NOT AVAILABLE (ModuleNotFoundError)
+pytest: NOT AVAILABLE (ModuleNotFoundError)
+netfilterqueue: NOT AVAILABLE (ModuleNotFoundError)
+yaml: NOT AVAILABLE (ModuleNotFoundError)
+
+-- OS packages (dpkg) --
+iproute2 6.1.0-3
+iptables 1.8.9-2
+nftables 1.0.6-2+deb12u2
+python3 3.11.2-1+b1
+
+-- tool availability --
+ip: /usr/sbin/ip
+nft: /usr/sbin/nft
+iptables: /usr/sbin/iptables
+ethtool: MISSING
+hping3: MISSING
+tcpdump: MISSING
+git: /usr/bin/git
+sudo: /usr/bin/sudo
+sysctl: /usr/sbin/sysctl
+unshare: /usr/bin/unshare
+
+-- ethtool -i/-k (per iface; skipped when ethtool missing) --
+ethtool: MISSING on this host (offload state NOT VERIFIED here)
+
+-- namespaces --
+
+-- nft ruleset --
+table ip filter {
+}
+
+-- git --
+d8b86d8c4ddb5770197c85e3f3c8e26f0135ac2d
+?? lab/
+### end env_report

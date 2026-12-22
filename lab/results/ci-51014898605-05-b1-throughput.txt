@@ -1,0 +1,12 @@
+=== B1 leg: baseline ===
+leg=baseline sent=99994 received=99994 loss=0.000% offered_pps=9999 delivered_pps=9999
+=== B1 leg: fw ===
+Rules applied. Auto-rollback in 300s restores iptables unless you run: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/scripts/setup_iptables.sh --confirm
+Test NFQUEUE rules removed.
+event log kept: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/lab-out/b1-fw-events-fw.jsonl
+leg=fw sent=99996 received=0 loss=100.000% offered_pps=10000 delivered_pps=0 fw_exit=0 fw_events=4088 fw_drops=2258 (rate_limited_extra=0) reasons={'POLICY_DEFAULT_DENY': 2258}
+--- B1 summary ---
+leg=baseline sent=99994 received=99994 loss=0.000% offered_pps=9999 delivered_pps=9999
+leg=fw sent=99996 received=0 loss=100.000% offered_pps=10000 delivered_pps=0 fw_exit=0 fw_events=4088 fw_drops=2258 (rate_limited_extra=0) reasons={'POLICY_DEFAULT_DENY': 2258}
+fw/baseline delivered ratio = 0.000
+B1: FAIL
