@@ -251,6 +251,11 @@ jobs:
           sudo "$(command -v python)" lab/b1_throughput.py \
             --legs fw --duration 10 --rate 10000 --saturation \
             2>&1 | tee -a lab-out/05-b1-throughput.txt
+      - name: B6 soak (30 min sustained inline traffic + periodic attacks)
+        shell: bash
+        run: |
+          sudo "$(command -v python)" lab/b6_soak.py \
+            2>&1 | tee lab-out/10-b6-soak.txt
       - name: B5 deployment benchmark (inline vs nft-mirror vs connmark)
         shell: bash
         run: |
