@@ -1,0 +1,14 @@
+Rules applied. Auto-rollback in 2100s restores iptables unless you run: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/scripts/setup_iptables.sh --confirm
+--- B6 soak results ---
+PASS: fw stayed alive for the whole soak [rc=None]
+FAIL: sender/receiver stats readable [[Errno 2] No such file or directory: '/tmp/b6-recv.json']
+FAIL: delivery >= 98% over the soak (offered=3599999 received=-1) [ratio=-0.0000]
+PASS: zero INTERNAL_ERROR events in 30 minutes [n=0]
+PASS: BAD_CHECKSUM attacks still logged at the end [n=45 fired=15]
+PASS: IPV4_SOURCE_ROUTE attacks still logged at the end [n=28 fired=14]
+PASS: fw RSS bounded (<= 3x first sample) [first=92768kB peak=97032kB samples=59 trend=[92768, 95292, 96824, 97020, 97024, 97028, 97028, 97032, 97032]]
+B6: FAIL (30.0 min, offered=2000pps benign, attacks=29 single packets)
+--- tail /tmp/b6-fw.log ---
+--- tail /tmp/b6-send.log ---
+sender: sent=3599999 in 1800.00s (2000 pps achieved)
+--- tail /tmp/b6-recv.log ---
