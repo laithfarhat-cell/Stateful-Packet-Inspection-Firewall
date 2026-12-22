@@ -1,0 +1,6 @@
+### B4 local evidence 2026-12-22T13:22:14Z
+-- ethtool present? MISSING
+-- b4_offload_check on this host:
+exit:3
+-- real-NIC/VM part: NOT VERIFIED here (no NIC/VM, no /lib/modules) -- exact script for a human: lab/vm_offload_test.sh (bash -n OK; expected outputs documented in its header)
+-- CI venue: live-lab step 'B4 NIC offload state' (ethtool installed there); prior CI evidence: all 6 veths tx-checksum-ip-generic: off (env_report sections in lab/results/ci-51064895701-03-env-report.txt)
