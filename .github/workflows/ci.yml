@@ -226,9 +226,10 @@ jobs:
       - name: B1 throughput baseline (bare forward vs inline NFQUEUE, <=3 min)
         shell: bash
         run: |
-          # 1) strict sanity: offered load below inline capacity, loss gate on
+          # 1) strict sanity: offered load below the lowest observed inline
+          #    capacity (~2.5k pps floor on runners), loss gate on
           sudo "$(command -v python)" lab/b1_throughput.py \
-            --legs baseline,fw --duration 10 --rate 3000 \
+            --legs baseline,fw --duration 10 --rate 2000 \
             2>&1 | tee lab-out/05-b1-throughput.txt
           # 2) declared saturation probe: measure inline capacity (loss expected,
           #    reported as throughput; only a crashed firewall fails)

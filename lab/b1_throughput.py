@@ -55,6 +55,8 @@ def role_receiver(args) -> int:
             data, _addr = srv.recvfrom(65535)
         except socket.timeout:
             continue
+        if data.startswith(b"WARMUP"):
+            continue  # readiness probes are not traffic under measurement
         pkts += 1
         octets += len(data)
         if now >= deadline:
@@ -106,6 +108,21 @@ def role_sender(args) -> int:
     return 0
 
 
+# ----------------------------------------------------------------- warmup
+def role_warmup(args) -> int:
+    """Burst that forces the fw's first NFQUEUE callback to fully warm up
+    (lazy scapy import etc.) BEFORE the measured window. 500 packets fit in
+    the default queue (maxlen 1024), so nothing is lost while it warms."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    dst = (SERVER_IP, SERVER_PORT)
+    body = b"WARMUP" + b"." * 58
+    for i in range(500):
+        sock.sendto(body + i.to_bytes(4, "big"), dst)
+    sock.close()
+    print("warmup: 500 probe packets sent (pre-warms fw callback)", flush=True)
+    return 0
+
+
 # ------------------------------------------------------------ orchestrator
 def _spawn(cmd: list[str], log: Path) -> subprocess.Popen:
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -146,6 +163,46 @@ def role_orchestrator(args) -> int:
         recv_out.unlink(missing_ok=True)
         send_out.unlink(missing_ok=True)
 
+        fw = None
+        events = Path(f"/tmp/b1-{leg}-events.jsonl")
+        events.unlink(missing_ok=True)
+        if leg == "fw":
+            # fw FIRST, then a warm-up burst + drain: the first queue callback
+            # lazily imports scapy and would otherwise stall the queue while
+            # the measured sender is already running (that stall ate 17-51% of
+            # the traffic in runs 51016813954/51017662073 with fw_drops=0 --
+            # the drops happened kernel-side at queue overflow).
+            if importlib.util.find_spec("netfilterqueue") is None:
+                print("B1: fw leg NOT RUNNABLE here -- NetfilterQueue package "
+                      "not installed (venue: CI live-lab; see lab/README.md)", file=sys.stderr)
+                return 3
+            applied = _run(["ip", "netns", "exec", "spi-fw", str(wrapper),
+                            "--apply", "--rollback-after", "300"])
+            print(applied.stdout.strip(), flush=True)
+            if applied.returncode != 0:
+                print(f"B1: safety wrapper failed: {applied.stderr}", file=sys.stderr)
+                return 2
+            fw = _spawn(
+                ["ip", "netns", "exec", "spi-fw", py, "main.py",
+                 "--mode", "live", "--queue", "0", "--queue-direction", "0=FORWARD",
+                 "--events", str(events), "--drop-privileges", "",
+                 "--metrics-port", "0", "--rules", "lab/rules-lab.yaml"],
+                Path(f"/tmp/b1-{leg}-fw.log"))
+            time.sleep(1.5)
+            if fw.poll() is not None:
+                print(f"B1: fw died: {Path(f'/tmp/b1-{leg}-fw.log').read_text(encoding='utf-8', errors='replace')}", file=sys.stderr)
+                _run(["ip", "netns", "exec", "spi-fw", str(wrapper), "teardown"])
+                return 2
+            warm = _run(["ip", "netns", "exec", "spi-client", py, __file__,
+                         "--role", "warmup"])
+            print(warm.stdout.strip(), flush=True)
+            if warm.returncode != 0:
+                print(f"B1: warmup failed: {warm.stderr}", file=sys.stderr)
+                _stop(fw)
+                _run(["ip", "netns", "exec", "spi-fw", str(wrapper), "teardown"])
+                return 2
+            time.sleep(1.5)  # let the warmed queue drain the probes
+
         receiver = _spawn(
             ["ip", "netns", "exec", "spi-server", py, __file__,
              "--role", "receiver", "--duration", str(args.duration),
@@ -154,36 +211,10 @@ def role_orchestrator(args) -> int:
         time.sleep(0.7)
         if receiver.poll() is not None:
             print(f"B1: receiver died: {Path(f'/tmp/b1-{leg}-receiver.log').read_text(encoding='utf-8', errors='replace')}", file=sys.stderr)
-            return 2
-
-        fw = None
-        events = Path(f"/tmp/b1-{leg}-events.jsonl")
-        events.unlink(missing_ok=True)
-        if leg == "fw":
-            if importlib.util.find_spec("netfilterqueue") is None:
-                print("B1: fw leg NOT RUNNABLE here -- NetfilterQueue package "
-                      "not installed (venue: CI live-lab; see lab/README.md)", file=sys.stderr)
-                _stop(receiver)
-                return 3
-            applied = _run(["ip", "netns", "exec", "spi-fw", str(wrapper),
-                            "--apply", "--rollback-after", "300"])
-            print(applied.stdout.strip(), flush=True)
-            if applied.returncode != 0:
-                print(f"B1: safety wrapper failed: {applied.stderr}", file=sys.stderr)
-                _stop(receiver)
-                return 2
-            fw = _spawn(
-                ["ip", "netns", "exec", "spi-fw", py, "main.py",
-                 "--mode", "live", "--queue", "0", "--queue-direction", "0=FORWARD",
-                 "--events", str(events), "--drop-privileges", "",
-                 "--metrics-port", "0", "--rules", "lab/rules-lab.yaml"],
-                Path(f"/tmp/b1-{leg}-fw.log"))
-            time.sleep(2.0)
-            if fw.poll() is not None:
-                print(f"B1: fw died: {Path(f'/tmp/b1-{leg}-fw.log').read_text(encoding='utf-8', errors='replace')}", file=sys.stderr)
+            if fw is not None:
+                _stop(fw)
                 _run(["ip", "netns", "exec", "spi-fw", str(wrapper), "teardown"])
-                _stop(receiver)
-                return 2
+            return 2
 
         sender = _spawn(
             ["ip", "netns", "exec", "spi-client", py, __file__,
@@ -293,7 +324,7 @@ def role_orchestrator(args) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--role", choices=("orchestrator", "receiver", "sender"),
+    ap.add_argument("--role", choices=("orchestrator", "receiver", "sender", "warmup"),
                     default="orchestrator")
     ap.add_argument("--legs", default="baseline,fw")
     ap.add_argument("--duration", type=float, default=10.0)
@@ -311,6 +342,8 @@ def main() -> int:
         return role_receiver(args)
     if args.role == "sender":
         return role_sender(args)
+    if args.role == "warmup":
+        return role_warmup(args)
     return role_orchestrator(args)
 
 
