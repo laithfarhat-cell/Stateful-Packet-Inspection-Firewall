@@ -223,6 +223,11 @@ jobs:
             echo "-- ping4 attacker->server --"
             sudo ip netns exec spi-attacker ping -c 2 -W 2 203.0.113.10
           } 2>&1 | tee lab-out/02-connectivity.txt
+      - name: B2 observability (event log + metrics + sink channels)
+        shell: bash
+        run: |
+          sudo "$(command -v python)" lab/b2_observability.py \
+            2>&1 | tee lab-out/06-b2-observability.txt
       - name: B1 throughput baseline (bare forward vs inline NFQUEUE, <=3 min)
         shell: bash
         run: |
