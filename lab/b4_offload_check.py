@@ -35,7 +35,10 @@ VETHS = (
     ("spi-attacker", "a-eth"),
     ("spi-fw", "fw-a"),
 )
-FEATURES = ("tx-checksum-ip-generic", "tx-checksum-segmentation")
+# Exact features lab/setup.sh controls: `ethtool -K <if> tx off` flips the
+# whole tx-checksumming group; tx-tcp-segmentation ends up "off [requested
+# on]" (first token is what counts).
+FEATURES = ("tx-checksumming", "tx-checksum-ip-generic", "tx-tcp-segmentation")
 
 
 def _run(cmd: list[str]) -> subprocess.CompletedProcess:
@@ -69,9 +72,11 @@ def main() -> int:
             continue
         lines = {}
         for line in res.stdout.splitlines():
+            stripped = line.strip()          # ethtool indents subfeatures
             for feat in FEATURES:
-                if line.startswith(feat + ":"):
-                    lines[feat] = line.split(":", 1)[1].strip()
+                if stripped.startswith(feat + ":"):
+                    # value may carry state suffixes: "off [requested on]"
+                    lines[feat] = stripped.split(":", 1)[1].strip().split()[0]
         detail = ", ".join(f"{f}={lines.get(f, 'MISSING')}" for f in FEATURES)
         ok = all(lines.get(f) == "off" for f in FEATURES)
         print(f"{'PASS' if ok else 'FAIL'}: {ns}/{ifn}: {detail}")
