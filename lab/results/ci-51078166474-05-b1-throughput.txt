@@ -1,0 +1,22 @@
+=== B1 leg: baseline ===
+leg=baseline sent=19999 received=19999 loss=0.000% offered_pps=2000 delivered_pps=2000
+=== B1 leg: fw ===
+Rules applied. Auto-rollback in 300s restores iptables unless you run: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/scripts/setup_iptables.sh --confirm
+warmup: 500 probe packets sent (pre-warms fw callback)
+Test NFQUEUE rules removed.
+leg=fw sent=19999 received=19999 loss=0.000% offered_pps=2000 delivered_pps=2000 fw_exit=0 fw_events=0 fw_drops=0 (rate_limited_summaries=0) reasons={}
+--- B1 summary ---
+leg=baseline sent=19999 received=19999 loss=0.000% offered_pps=2000 delivered_pps=2000
+leg=fw sent=19999 received=19999 loss=0.000% offered_pps=2000 delivered_pps=2000 fw_exit=0 fw_events=0 fw_drops=0 (rate_limited_summaries=0) reasons={}
+fw/baseline delivered ratio = 1.000
+B1: PASS
+=== B1 leg: fw ===
+Rules applied. Auto-rollback in 300s restores iptables unless you run: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/scripts/setup_iptables.sh --confirm
+warmup: 500 probe packets sent (pre-warms fw callback)
+Test NFQUEUE rules removed.
+leg=fw sent=99999 received=40921 loss=59.079% offered_pps=10000 delivered_pps=4092 fw_exit=0 fw_events=0 fw_drops=0 (rate_limited_summaries=0) reasons={}
+saturation: fw sustained 4092 pps under 10000 pps offered (queue-side overflow accounted for the rest; fw_drops=0)
+--- B1 summary ---
+leg=fw sent=99999 received=40921 loss=59.079% offered_pps=10000 delivered_pps=4092 fw_exit=0 fw_events=0 fw_drops=0 (rate_limited_summaries=0) reasons={}
+saturation: fw sustained 4092 pps under 10000 pps offered (queue-side overflow accounted for the rest; fw_drops=0)
+B1: PASS
