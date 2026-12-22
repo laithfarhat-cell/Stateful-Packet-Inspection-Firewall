@@ -228,6 +228,11 @@ jobs:
         run: |
           sudo "$(command -v python)" lab/b2_observability.py \
             2>&1 | tee lab-out/06-b2-observability.txt
+      - name: B3 adversarial suite (SEC-1..SEC-5 live attacks, capped floods)
+        shell: bash
+        run: |
+          sudo "$(command -v python)" lab/b3_attacks.py \
+            2>&1 | tee lab-out/07-b3-attacks.txt
       - name: B1 throughput baseline (bare forward vs inline NFQUEUE, <=3 min)
         shell: bash
         run: |

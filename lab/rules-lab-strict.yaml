@@ -1,0 +1,38 @@
+# LAB-ONLY rules for the Phase-B network-namespace fabric.
+#
+# Policy deliberately defaults to ACCEPT: in the lab the control under test
+# is the SEC gate machinery (checksum validation, RST policy, extension-header
+# policy, source-route checks, limits, scan detection), and every packet must
+# REACH those gates for their drop reasons to be observable. The product
+# default shipped in rules.yaml stays default_policy: DROP -- this file does
+# not change it, does not relax any SEC knob, and is only ever referenced by
+# lab scripts (never by the CLI defaults or docs).
+default_policy: ACCEPT
+
+# Same networks setup.sh builds (documentation ranges only). Keeps direction
+# classification honest (internal->internal = INTERNAL) for rules that key
+# on direction.
+internal_networks:
+  - 192.0.2.0/24      # client segment
+  - 203.0.113.0/24    # server segment
+  - 198.51.100.0/24   # attacker segment
+  - 2001:db8::/32     # all lab IPv6
+
+# --- SEC knobs: product defaults, spelled out so the lab contract is visible
+checksum_validation: strict
+rst_policy: strict
+ipv6_routing_header:
+  allow_types: []
+ipv4_source_route: drop
+
+scan_detection:
+  window_seconds: 10
+  distinct_ports: 20
+  block_seconds: 60
+
+limits:
+  max_flows: 65536
+  max_half_open_per_source: 128
+  max_half_open_global: 4096
+
+tcp_loose: false
