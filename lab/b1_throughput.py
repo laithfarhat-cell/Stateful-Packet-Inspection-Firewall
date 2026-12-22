@@ -176,7 +176,7 @@ def role_orchestrator(args) -> int:
                 ["ip", "netns", "exec", "spi-fw", py, "main.py",
                  "--mode", "live", "--queue", "0", "--queue-direction", "0=FORWARD",
                  "--events", str(events), "--drop-privileges", "",
-                 "--metrics-port", "0", "--rules", "rules.yaml"],
+                 "--metrics-port", "0", "--rules", "lab/rules-lab.yaml"],
                 Path(f"/tmp/b1-{leg}-fw.log"))
             time.sleep(2.0)
             if fw.poll() is not None:
@@ -229,14 +229,15 @@ def role_orchestrator(args) -> int:
                 events_written += 1
                 ev = obj.get("event") if isinstance(obj.get("event"), dict) else {}
                 # ECS schema: drop records nest under event.action / event.reason;
-                # rate-limited bursts add summary lines with a suppressed count.
+                # rate-limited bursts become LOG_RATE_LIMITED summary lines.
+                # ecs_event() drops the numeric `suppressed` field, so we count
+                # the summaries themselves and say so in the output.
                 if ev.get("action") == "drop":
                     drops += 1
                     reason = ev.get("reason") or "?"
                     reasons[reason] = reasons.get(reason, 0) + 1
                 if ev.get("reason") == "LOG_RATE_LIMITED":
-                    suppressed += int(obj.get("suppressed") or
-                                      ev.get("suppressed") or 0)
+                    suppressed += 1
         row = {
             "leg": leg, "sent": sent, "received": recv,
             "loss_pct": round(loss, 3),
@@ -250,7 +251,7 @@ def role_orchestrator(args) -> int:
         line = (f"leg={leg} sent={sent} received={recv} loss={loss:.3f}% "
                 f"offered_pps={row['offered_pps']} delivered_pps={row['delivered_pps']}"
                 + (f" fw_exit={fw_rc} fw_events={events_written} fw_drops={drops}"
-                   f" (rate_limited_extra={suppressed}) reasons={reasons}"
+                   f" (rate_limited_summaries={suppressed}) reasons={reasons}"
                    if leg == "fw" else ""))
         print(line, flush=True)
         out_lines.append(line)
