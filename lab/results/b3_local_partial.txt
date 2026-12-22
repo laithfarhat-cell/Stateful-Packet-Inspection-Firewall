@@ -1,0 +1,5 @@
+### B3 local evidence 2026-12-22T10:23:05Z
+-- orchestrator with topology up (expect NOT-RUNNABLE exit3):
+B3: NOT RUNNABLE here -- NetfilterQueue package not installed (venue: CI live-lab; see lab/README.md)
+exit:3
+-- SEC-4 refusal subtest runs BEFORE the netfilterqueue gate? no -- venue=CI live-lab for the full suite; local proof limited to venue gate.
