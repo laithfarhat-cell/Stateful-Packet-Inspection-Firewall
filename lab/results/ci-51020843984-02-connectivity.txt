@@ -1,0 +1,26 @@
+-- ping4 client->server --
+PING 203.0.113.10 (203.0.113.10) 56(84) bytes of data.
+64 bytes from 203.0.113.10: icmp_seq=1 ttl=63 time=0.056 ms
+64 bytes from 203.0.113.10: icmp_seq=2 ttl=63 time=0.060 ms
+64 bytes from 203.0.113.10: icmp_seq=3 ttl=63 time=0.054 ms
+
+--- 203.0.113.10 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2074ms
+rtt min/avg/max/mdev = 0.054/0.056/0.060/0.002 ms
+-- ping6 client->server --
+PING 2001:db8:2::10 (2001:db8:2::10) 56 data bytes
+64 bytes from 2001:db8:2::10: icmp_seq=1 ttl=63 time=0.080 ms
+64 bytes from 2001:db8:2::10: icmp_seq=2 ttl=63 time=0.062 ms
+64 bytes from 2001:db8:2::10: icmp_seq=3 ttl=63 time=0.059 ms
+
+--- 2001:db8:2::10 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2038ms
+rtt min/avg/max/mdev = 0.059/0.067/0.080/0.009 ms
+-- ping4 attacker->server --
+PING 203.0.113.10 (203.0.113.10) 56(84) bytes of data.
+64 bytes from 203.0.113.10: icmp_seq=1 ttl=63 time=0.053 ms
+64 bytes from 203.0.113.10: icmp_seq=2 ttl=63 time=0.049 ms
+
+--- 203.0.113.10 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss, time 1015ms
+rtt min/avg/max/mdev = 0.049/0.051/0.053/0.002 ms
