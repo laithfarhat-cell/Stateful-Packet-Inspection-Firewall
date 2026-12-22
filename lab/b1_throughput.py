@@ -61,7 +61,8 @@ def role_receiver(args) -> int:
             # keep counting only through the grace window (in-flight packets)
             pass
     srv.close()
-    Path(args.out).write_text(json.dumps({"pkts": pkts, "octets": octets}))
+    Path(args.out).write_text(json.dumps({"pkts": pkts, "octets": octets}),
+                               encoding="utf-8")
     print(f"receiver: pkts={pkts} octets={octets}", flush=True)
     return 0
 
@@ -99,7 +100,8 @@ def role_sender(args) -> int:
             seq += 1
     sock.close()
     elapsed = time.monotonic() - start
-    Path(args.out).write_text(json.dumps({"sent": sent, "elapsed": args.duration}))
+    Path(args.out).write_text(json.dumps({"sent": sent, "elapsed": args.duration}),
+                               encoding="utf-8")
     print(f"sender: sent={sent} in {elapsed:.2f}s ({sent / elapsed:.0f} pps achieved)", flush=True)
     return 0
 
@@ -151,7 +153,7 @@ def role_orchestrator(args) -> int:
             Path(f"/tmp/b1-{leg}-receiver.log"))
         time.sleep(0.7)
         if receiver.poll() is not None:
-            print(f"B1: receiver died: {Path(f'/tmp/b1-{leg}-receiver.log').read_text()}", file=sys.stderr)
+            print(f"B1: receiver died: {Path(f'/tmp/b1-{leg}-receiver.log').read_text(encoding='utf-8', errors='replace')}", file=sys.stderr)
             return 2
 
         fw = None
@@ -178,7 +180,7 @@ def role_orchestrator(args) -> int:
                 Path(f"/tmp/b1-{leg}-fw.log"))
             time.sleep(2.0)
             if fw.poll() is not None:
-                print(f"B1: fw died: {Path(f'/tmp/b1-{leg}-fw.log').read_text()}", file=sys.stderr)
+                print(f"B1: fw died: {Path(f'/tmp/b1-{leg}-fw.log').read_text(encoding='utf-8', errors='replace')}", file=sys.stderr)
                 _run(["ip", "netns", "exec", "spi-fw", str(wrapper), "teardown"])
                 _stop(receiver)
                 return 2
@@ -197,6 +199,12 @@ def role_orchestrator(args) -> int:
             fw_rc = _stop(fw)
             torn = _run(["ip", "netns", "exec", "spi-fw", str(wrapper), "teardown"])
             print(torn.stdout.strip(), flush=True)
+            # Keep the full event log for post-mortems: results carry the digest.
+            if events.exists():
+                (REPO / "lab-out").mkdir(exist_ok=True)
+                dst_ev = REPO / "lab-out" / f"b1-fw-events-{leg}.jsonl"
+                dst_ev.write_bytes(events.read_bytes())
+                print(f"event log kept: {dst_ev}", flush=True)
 
         if rc_sender != 0 or rc_recv != 0:
             print(f"B1: leg {leg} worker failed sender={rc_sender} receiver={rc_recv}",
@@ -204,36 +212,53 @@ def role_orchestrator(args) -> int:
             fail = True
             continue
 
-        s = json.loads(send_out.read_text())
-        r = json.loads(recv_out.read_text())
+        s = json.loads(send_out.read_text(encoding='utf-8'))
+        r = json.loads(recv_out.read_text(encoding='utf-8'))
         sent, recv = s["sent"], r["pkts"]
         loss = (sent - recv) / sent * 100 if sent else 100.0
         events_written = 0
         drops = 0
+        suppressed = 0
+        reasons: dict[str, int] = {}
         if leg == "fw" and events.exists():
-            for line in events.read_text().splitlines():
+            for line in events.read_text(encoding='utf-8').splitlines():
                 try:
                     obj = json.loads(line)
                 except ValueError:
                     continue
                 events_written += 1
-                if obj.get("event") == "packet_drop":
+                ev = obj.get("event") if isinstance(obj.get("event"), dict) else {}
+                # ECS schema: drop records nest under event.action / event.reason;
+                # rate-limited bursts add summary lines with a suppressed count.
+                if ev.get("action") == "drop":
                     drops += 1
+                    reason = ev.get("reason") or "?"
+                    reasons[reason] = reasons.get(reason, 0) + 1
+                if ev.get("reason") == "LOG_RATE_LIMITED":
+                    suppressed += int(obj.get("suppressed") or
+                                      ev.get("suppressed") or 0)
         row = {
             "leg": leg, "sent": sent, "received": recv,
             "loss_pct": round(loss, 3),
             "offered_pps": round(sent / args.duration),
             "delivered_pps": round(recv / args.duration),
             "fw_exit": fw_rc, "fw_events": events_written, "fw_drops": drops,
+            "fw_drops_rate_limited": suppressed,
+            "fw_drop_reasons": reasons,
         }
         results[leg] = row
         line = (f"leg={leg} sent={sent} received={recv} loss={loss:.3f}% "
                 f"offered_pps={row['offered_pps']} delivered_pps={row['delivered_pps']}"
                 + (f" fw_exit={fw_rc} fw_events={events_written} fw_drops={drops}"
+                   f" (rate_limited_extra={suppressed}) reasons={reasons}"
                    if leg == "fw" else ""))
         print(line, flush=True)
         out_lines.append(line)
         if loss > args.max_loss_pct or (leg == "fw" and fw_rc != 0):
+            fail = True
+        if leg == "fw" and (drops or suppressed):
+            # Any fw drop on the baseline flow fails B1 even under the loss
+            # threshold -- drops mean the firewall is rejecting clean traffic.
             fail = True
 
     print("--- B1 summary ---")

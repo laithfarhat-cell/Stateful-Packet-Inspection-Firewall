@@ -99,6 +99,32 @@ ip -n "$NS_SERVER"  link set s-eth up
 ip -n "$NS_ATTACKER" link set a-eth up
 for ifn in fw-c fw-s fw-a; do ip -n "$NS_FW" link set "$ifn" up; done
 
+# TX-checksum offload: veth leaves CHECKSUM_PARTIAL bytes on the wire, which
+# the RECEIVER completes but a middlebox reading raw payload sees as invalid
+# (proved: lab/results/b1_offload_probe_local.txt -- 14435/14435 UDP invalid
+# at fw-c before this block). SEC-1 correctly drops those, so every lab veth
+# gets software checksums here. Without ethtool the step prints a NOTE and the
+# queue-bound venue (CI live-lab, which installs ethtool) remains authoritative.
+echo "== disable TX checksum offload on lab veths =="
+if command -v ethtool >/dev/null; then
+  while read -r ns ifn; do
+    ip netns exec "$ns" ethtool -K "$ifn" tx off >/dev/null 2>&1 \
+      || ip netns exec "$ns" ethtool -K "$ifn" tx-checksum-ip-generic off >/dev/null 2>&1 || true
+    ip netns exec "$ns" ethtool -K "$ifn" tx-checksum-segmentation off >/dev/null 2>&1 || true
+    state="$(ip netns exec "$ns" ethtool -k "$ifn" 2>/dev/null | grep -E 'tx-checksum-ip-generic|tx-checksum-segmentation' | tr '\n' ' ')"
+    echo "$ns/$ifn: $state"
+  done <<'VETHS'
+spi-client c-eth
+spi-fw fw-c
+spi-fw fw-s
+spi-fw fw-a
+spi-server s-eth
+spi-attacker a-eth
+VETHS
+else
+  echo "NOTE: ethtool missing -> offloads NOT changed here (see lab/README venue table)"
+fi
+
 # Default routes via the firewall fabric (all three segments hang off fw).
 ip -n "$NS_CLIENT"  route add default via 192.0.2.1
 ip -n "$NS_SERVER"  route add default via 203.0.113.1

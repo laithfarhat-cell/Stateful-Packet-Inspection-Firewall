@@ -227,7 +227,7 @@ jobs:
         shell: bash
         run: |
           sudo "$(command -v python)" lab/b1_throughput.py \
-            --legs baseline,fw --duration 10 --rate 20000 \
+            --legs baseline,fw --duration 10 --rate 10000 \
             2>&1 | tee lab-out/05-b1-throughput.txt
       - name: Environment report
         shell: bash

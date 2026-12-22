@@ -66,6 +66,21 @@ else
   echo "ethtool: MISSING on this host (offload state NOT VERIFIED here)"
 fi
 echo
+echo "-- lab-ns offload state (spi-fw; B4-relevant) --"
+if [[ ${EUID} -eq 0 ]] && ip netns list 2>/dev/null | grep -q spi-fw; then
+  if command -v ethtool >/dev/null; then
+    for ifn in fw-c fw-s fw-a; do
+      echo "iface: spi-fw/$ifn"
+      ip netns exec spi-fw ethtool -i "$ifn" 2>/dev/null | grep -E 'driver|version' || true
+      ip netns exec spi-fw ethtool -k "$ifn" 2>/dev/null | grep -E 'tx-checksum|generic-segmentation|generic-receive|tcp-segmentation' || true
+    done
+  else
+    echo "ethtool: MISSING -> lab offload state NOT VERIFIED here"
+  fi
+else
+  echo "(spi-fw not present)"
+fi
+echo
 echo "-- namespaces --"
 if [[ ${EUID} -eq 0 ]]; then ip netns list 2>/dev/null || echo "(none)"; else echo "(requires root)"; fi
 echo
