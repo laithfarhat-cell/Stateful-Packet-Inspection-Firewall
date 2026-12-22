@@ -1,0 +1,8 @@
+--- B4 offload state (ethtool -k per lab veth) ---
+FAIL: spi-client/c-eth: tx-checksum-ip-generic=MISSING, tx-checksum-segmentation=MISSING
+FAIL: spi-fw/fw-c: tx-checksum-ip-generic=MISSING, tx-checksum-segmentation=MISSING
+FAIL: spi-server/s-eth: tx-checksum-ip-generic=MISSING, tx-checksum-segmentation=MISSING
+FAIL: spi-fw/fw-s: tx-checksum-ip-generic=MISSING, tx-checksum-segmentation=MISSING
+FAIL: spi-attacker/a-eth: tx-checksum-ip-generic=MISSING, tx-checksum-segmentation=MISSING
+FAIL: spi-fw/fw-a: tx-checksum-ip-generic=MISSING, tx-checksum-segmentation=MISSING
+B4: FAIL (virtual-device venue; real NIC/VM = lab/vm_offload_test.sh, NOT VERIFIED here)
