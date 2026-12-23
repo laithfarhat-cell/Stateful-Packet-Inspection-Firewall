@@ -76,8 +76,19 @@ def _leg(tag: str, out_dir: Path) -> dict:
                    "--role", "sender", "--duration", str(LEG_SECONDS),
                    "--rate", str(RATE), "--out", str(send_out)],
                   out_dir / f"{tag}-send.log")
-    _stop(send, timeout=LEG_SECONDS + 20)
-    _stop(recv, timeout=LEG_SECONDS + 20)
+    # Wait for the NATURAL exit of both workers (deadline + grace) before any
+    # SIGTERM -- _stop() terminates immediately, and a term during the run
+    # kills the receiver before it writes its stats file (same race as B6).
+    try:
+        send.wait(timeout=LEG_SECONDS + 15)
+    except subprocess.TimeoutExpired:
+        pass
+    _stop(send, timeout=10)
+    try:
+        recv.wait(timeout=LEG_SECONDS + 15)
+    except subprocess.TimeoutExpired:
+        pass
+    _stop(recv, timeout=10)
     try:
         sent = json.loads(send_out.read_text(encoding="utf-8"))["sent"]
         recvd = json.loads(recv_out.read_text(encoding="utf-8"))["pkts"]
