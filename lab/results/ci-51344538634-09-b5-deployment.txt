@@ -1,0 +1,49 @@
+--- B5 deployment benchmark: 10000 pps x 8s (offered) ---
+PASS: baseline leg produced numbers [=== B1 leg: baseline ===
+leg=baseline sent=79999 received=79999 loss=0.000% offered_pps=10000 delivered_pps=10000
+--- B1 summary ---
+leg=baseline sent=79999 received=79999 loss=0.000% offered_pps=10000 delivered_pps=10000
+B1: PASS
+]
+PASS: clean state after baseline
+PASS: inline leg produced numbers [s=69.038% offered_pps=10000 delivered_pps=3096 fw_exit=0 fw_events=0 fw_drops=0 (rate_limited_summaries=0) reasons={}
+--- B1 summary ---
+leg=fw sent=79998 received=24769 loss=69.038% offered_pps=10000 delivered_pps=3096 fw_exit=0 fw_events=0 fw_drops=0 (rate_limited_summaries=0) reasons={}
+B1: FAIL
+]
+PASS: clean state after inline
+PASS: mirror nft rules installed
+PASS: mirror leg produced numbers [=== B1 leg: baseline ===
+leg=baseline sent=79997 received=79997 loss=0.000% offered_pps=10000 delivered_pps=10000
+--- B1 summary ---
+leg=baseline sent=79997 received=79997 loss=0.000% offered_pps=10000 delivered_pps=10000
+B1: PASS
+]
+PASS: mirror delivered ~baseline (in-kernel path) [loss=0.0 delivered=79997]
+PASS: mirror observer saw duplicates (>=1.5x delivery) [observer=159994 delivered=79997]
+PASS: nft mirror counter counted packets [packets=79997]
+PASS: clean state after mirror
+Rules applied. Auto-rollback in 300s restores iptables unless you run: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/scripts/setup_iptables.sh --confirm
+PASS: wrapper --connmark applied
+PASS: connmark bypass rule present before queue rule [-N SPI_FIREWALL_TEST | -A SPI_FIREWALL_TEST -m connmark --mark 0x53500001 -j ACCEPT | -A SPI_FIREWALL_TEST -j NFQUEUE --queue-num 0]
+PASS: nft post-hook (meta mark -> ct mark) installed
+PASS: connmark mini-fw running
+PASS: connmark leg produced numbers [=== B1 leg: baseline ===
+leg=baseline sent=79999 received=79999 loss=0.000% offered_pps=10000 delivered_pps=10000
+--- B1 summary ---
+leg=baseline sent=79999 received=79999 loss=0.000% offered_pps=10000 delivered_pps=10000
+B1: PASS
+]
+PASS: clean state after connmark
+--- B5 summary (delivered pps at offered 10000 pps) ---
+ baseline: delivered_pps=10000 loss=0.0% received=79999
+   inline: delivered_pps=3096 loss=69.038% received=24769
+   mirror: delivered_pps=10000 loss=0.0% received=79997 mirror_count=159994 nft_counter=79997
+ connmark: delivered_pps=10000 loss=0.0% received=79999 mini_fw={'accepted': 507, 'dropped': 0}
+PASS: baseline near offered rate [10000/10000]
+PASS: mirror near offered rate [10000/10000]
+PASS: connmark near offered rate [10000/10000]
+PASS: inline is capacity-limited below baseline [inline=3096 baseline=10000]
+PASS: connmark speedup over inline >= 1.1x [connmark=10000 inline=3096]
+PASS: mini-fw queued only a tiny fraction of traffic (<=5% of bench) [queued_total=507 bench_sent=79999]
+B5: PASS
