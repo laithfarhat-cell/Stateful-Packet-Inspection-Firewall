@@ -259,6 +259,11 @@ jobs:
           sudo "$(command -v python)" lab/b1_throughput.py \
             --legs fw --duration 10 --rate 10000 --saturation \
             2>&1 | tee -a lab-out/05-b1-throughput.txt
+      - name: B5 deployment benchmark (inline vs nft-mirror vs connmark)
+        shell: bash
+        run: |
+          sudo "$(command -v python)" lab/b5_deployment_bench.py \
+            2>&1 | tee lab-out/09-b5-deployment.txt
       - name: B6 soak (30 min sustained inline traffic + periodic attacks)
         shell: bash
         run: |
@@ -269,11 +274,6 @@ jobs:
         run: |
           sudo "$(command -v python)" lab/b7_failmode.py \
             2>&1 | tee lab-out/11-b7-failmode.txt
-      - name: B5 deployment benchmark (inline vs nft-mirror vs connmark)
-        shell: bash
-        run: |
-          sudo "$(command -v python)" lab/b5_deployment_bench.py \
-            2>&1 | tee lab-out/09-b5-deployment.txt
       - name: Environment report
         shell: bash
         run: sudo bash lab/env_report.sh 2>&1 | tee lab-out/03-env-report.txt
