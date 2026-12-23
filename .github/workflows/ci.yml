@@ -1,16 +1,16 @@
 name: CI
 
-# Same-repo PR-branch pushes fire BOTH the push and pull_request events and
-# used to start two identical runs whose results push-backs raced each other
-# (the loser failed with a non-fast-forward push). head_ref is the branch for
-# PR events and empty for push events, so both collapse onto the same group.
+# Only the push trigger builds same-repo branches: pull_request used to
+# fire a SECOND run for every PR-branch push (sometimes delayed by
+# minutes), and cancel-in-progress then killed a nearly-done run. PR
+# checks are satisfied by the push runs (same head SHA). The concurrency
+# group still collapses rapid successive pushes onto the newest.
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 on:
   push:
-  pull_request:
   workflow_dispatch:
     inputs:
       repeat:
