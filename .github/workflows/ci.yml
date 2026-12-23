@@ -2,9 +2,10 @@ name: CI
 
 # Same-repo PR-branch pushes fire BOTH the push and pull_request events and
 # used to start two identical runs whose results push-backs raced each other
-# (the loser failed with a non-fast-forward push). One run per ref now.
+# (the loser failed with a non-fast-forward push). head_ref is the branch for
+# PR events and empty for push events, so both collapse onto the same group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 on:
