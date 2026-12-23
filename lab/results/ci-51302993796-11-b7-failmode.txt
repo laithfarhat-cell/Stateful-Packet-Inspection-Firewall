@@ -1,0 +1,16 @@
+Rules applied. Auto-rollback in 600s restores iptables unless you run: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/scripts/setup_iptables.sh --confirm
+Rules applied. Auto-rollback in 12s restores iptables unless you run: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/scripts/setup_iptables.sh --confirm
+Rules applied. Auto-rollback in 120s restores iptables unless you run: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/scripts/setup_iptables.sh --confirm
+--- B7 fail-mode results ---
+PASS: A: wrapper applied
+PASS: A: fw running
+PASS: A: delivery with fw inline [{"sent": 7999, "received": 7999, "ratio": 1.0}]
+PASS: B: fw death fails closed (delivery ~0 without bypass) [{"sent": 7999, "received": 0, "ratio": 0.0}]
+PASS: C: fw restarted
+PASS: C: delivery resumes after fw restart [{"sent": 7999, "received": 7999, "ratio": 1.0}]
+PASS: D: wrapper applied with 12s auto-rollback
+PASS: D: auto-rollback removed the rules [iptables -C rc=2]
+PASS: D: bare-forward delivery after rollback [{"sent": 7998, "received": 7998, "ratio": 1.0}]
+PASS: E: wrapper applied with --queue-bypass
+PASS: E: queue-bypass keeps delivery with no fw (fail-open flag) [{"sent": 7999, "received": 7999, "ratio": 1.0}]
+B7: PASS

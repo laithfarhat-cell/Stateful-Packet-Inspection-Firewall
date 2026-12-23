@@ -296,13 +296,25 @@ jobs:
           done
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git pull --rebase --autostash origin "$GITHUB_REF_NAME" || true
           git add lab/results
           if git diff --cached --quiet; then
             echo "no new lab results to commit"
           else
+            # Commit FIRST so the tree is clean, then rebase onto any results
+            # commit that landed while this run was in flight (a cancelled
+            # twin can push mid-run), then push -- with retries, because a
+            # non-fast-forward here used to fail the whole green job.
             git commit -m "ci-results(B1): live-lab run ${GITHUB_RUN_ID} [skip ci]"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
+            ok=""
+            for i in 1 2 3; do
+              if git pull --rebase --autostash origin "$GITHUB_REF_NAME" \
+                 && git push origin "HEAD:${GITHUB_REF_NAME}"; then
+                ok=1; break
+              fi
+              echo "results push attempt $i failed; retrying in 5s"
+              sleep 5
+            done
+            test -n "$ok"
           fi
       - name: Upload lab artifacts
         if: always()
