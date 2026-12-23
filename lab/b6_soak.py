@@ -183,6 +183,11 @@ def role_orchestrator(args) -> int:
     alive_at_end = fw.poll() is None
     check("fw stayed alive for the whole soak", alive_at_end,
           f"rc={fw.poll()}")
+    # Both workers were spawned ~2.5 s before the timer started and exit on
+    # their own deadline+grace; give them that window so the receiver can
+    # write its stats file BEFORE any SIGTERM (a term during the grace window
+    # kills it before the write -- seen as a missing /tmp/b6-recv.json).
+    time.sleep(6)
     _stop(sender, timeout=30)
     _stop(receiver, timeout=30)
     _stop(fw, timeout=30)
