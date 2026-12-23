@@ -256,6 +256,11 @@ jobs:
         run: |
           sudo "$(command -v python)" lab/b6_soak.py \
             2>&1 | tee lab-out/10-b6-soak.txt
+      - name: B7 fail-mode and recovery (fw death, restart, rollback, bypass)
+        shell: bash
+        run: |
+          sudo "$(command -v python)" lab/b7_failmode.py \
+            2>&1 | tee lab-out/11-b7-failmode.txt
       - name: B5 deployment benchmark (inline vs nft-mirror vs connmark)
         shell: bash
         run: |
