@@ -1,0 +1,8 @@
+--- B4 offload state (ethtool -k per lab veth) ---
+PASS: spi-client/c-eth: tx-checksumming=off, tx-checksum-ip-generic=off, tx-tcp-segmentation=off
+PASS: spi-fw/fw-c: tx-checksumming=off, tx-checksum-ip-generic=off, tx-tcp-segmentation=off
+PASS: spi-server/s-eth: tx-checksumming=off, tx-checksum-ip-generic=off, tx-tcp-segmentation=off
+PASS: spi-fw/fw-s: tx-checksumming=off, tx-checksum-ip-generic=off, tx-tcp-segmentation=off
+PASS: spi-attacker/a-eth: tx-checksumming=off, tx-checksum-ip-generic=off, tx-tcp-segmentation=off
+PASS: spi-fw/fw-a: tx-checksumming=off, tx-checksum-ip-generic=off, tx-tcp-segmentation=off
+B4: PASS (virtual-device venue; real NIC/VM = lab/vm_offload_test.sh, NOT VERIFIED here)

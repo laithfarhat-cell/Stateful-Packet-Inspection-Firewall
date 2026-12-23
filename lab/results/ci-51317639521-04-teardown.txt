@@ -1,0 +1,6 @@
+== ip netns list (spi-* leftovers) ==
+(none)
+== nft list ruleset (lab leftovers) ==
+(no lab artifacts)
+teardown.sh: OK -- zero leftovers
+-- final ip netns list --
