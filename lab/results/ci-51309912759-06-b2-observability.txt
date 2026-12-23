@@ -1,0 +1,21 @@
+Rules applied. Auto-rollback in 300s restores iptables unless you run: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/scripts/setup_iptables.sh --confirm
+warmup: 500 probe packets sent (pre-warms fw callback)
+attack: BAD_CHECKSUM x3 sent
+attack: IPV4_SOURCE_ROUTE x3 sent
+attack: INVALID_FLAGS x3 sent
+attack: benign control x1 sent
+Test NFQUEUE rules removed.
+--- B2 checks ---
+PASS: sink refuses unauthenticated POST (401) [HTTPError 401]
+PASS: fw exited 0 on SIGTERM [fw_rc=0]
+PASS: event log carries BAD_CHECKSUM (n=3) [n=3]
+PASS: sink delivered BAD_CHECKSUM (n=3) [n=3]
+PASS: metrics spi_packets_total{reason=BAD_CHECKSUM} delta>=1 (0.0->3.0) [0.0->3.0]
+PASS: event log carries IPV4_SOURCE_ROUTE (n=3) [n=3]
+PASS: sink delivered IPV4_SOURCE_ROUTE (n=3) [n=3]
+PASS: metrics spi_packets_total{reason=IPV4_SOURCE_ROUTE} delta>=1 (0.0->3.0) [0.0->3.0]
+PASS: event log carries INVALID_FLAGS (n=3) [n=3]
+PASS: sink delivered INVALID_FLAGS (n=3) [n=3]
+PASS: metrics spi_packets_total{reason=INVALID_FLAGS} delta>=1 (0.0->3.0) [0.0->3.0]
+PASS: metrics spi_checksum_failures_total delta>=1 (0.0->3.0) [0.0->3.0]
+B2: PASS
