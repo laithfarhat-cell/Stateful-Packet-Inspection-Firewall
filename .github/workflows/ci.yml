@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
         python: ["3.11"]
         include:
           - os: ubuntu-latest
@@ -38,7 +38,7 @@ jobs:
             python: "3.14"
           - os: windows-latest
             python: "3.13"
-          - os: macos-latest
+          - os: macos-15-intel
             python: "3.13"
     runs-on: ${{ matrix.os }}
     steps:
