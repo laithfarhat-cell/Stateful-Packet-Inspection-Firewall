@@ -1,0 +1,9 @@
+Rules applied. Auto-rollback in 2100s restores iptables unless you run: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/scripts/setup_iptables.sh --confirm
+--- B6 soak results ---
+PASS: fw stayed alive for the whole soak [rc=None]
+PASS: delivery >= 98% over the soak (offered=3599999 received=3599999) [ratio=1.0000]
+PASS: zero INTERNAL_ERROR events in 30 minutes [n=0]
+PASS: BAD_CHECKSUM attacks still logged at the end [n=45 fired=15]
+PASS: IPV4_SOURCE_ROUTE attacks still logged at the end [n=28 fired=14]
+PASS: fw RSS bounded (<= 3x first sample) [first=92748kB peak=97172kB samples=59 trend=[92748, 95272, 96732, 97160, 97164, 97168, 97168, 97172, 97172]]
+B6: PASS (30.0 min, offered=2000pps benign, attacks=29 single packets)
