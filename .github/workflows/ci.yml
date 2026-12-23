@@ -1,5 +1,12 @@
 name: CI
 
+# Same-repo PR-branch pushes fire BOTH the push and pull_request events and
+# used to start two identical runs whose results push-backs raced each other
+# (the loser failed with a non-fast-forward push). One run per ref now.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
   pull_request:
@@ -288,7 +295,7 @@ jobs:
           done
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git pull --rebase origin "$GITHUB_REF_NAME" || true
+          git pull --rebase --autostash origin "$GITHUB_REF_NAME" || true
           git add lab/results
           if git diff --cached --quiet; then
             echo "no new lab results to commit"
