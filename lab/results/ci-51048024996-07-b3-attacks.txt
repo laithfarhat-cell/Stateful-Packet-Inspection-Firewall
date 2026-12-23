@@ -1,0 +1,2 @@
+Rules applied. Auto-rollback in 600s restores iptables unless you run: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/scripts/setup_iptables.sh --confirm
+B3: server role did not start

@@ -1,0 +1,55 @@
+Rules applied. Auto-rollback in 600s restores iptables unless you run: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/scripts/setup_iptables.sh --confirm
+strict-attack stdout: attack rst_forged: done
+strict-attack stderr: 
+dbg /tmp/b3-victim-tcp-info2.json: {"tcp_ok": 0, "tcp_fail": 0, "udp_sent": 0, "handshake": "connected", "client_snd_seq": 3262302107, "client_isn": 2574349856, "client_sport": 44096, "server_isn": 3262302106, "server_sport": 8888}
+dbg /tmp/b3-victim-stats2.json: {"tcp_ok": 6, "tcp_fail": 0, "udp_sent": 5, "handshake": "connected", "client_snd_seq": 3262302107, "client_isn": 2574349856, "client_sport": 44096, "server_isn": 3262302106, "server_sport": 8888}
+--- tail /tmp/b3-victim.log ---
+--- tail /tmp/b3-server.log ---
+--- tail /tmp/b3-victim2.log ---
+--- tail /tmp/b3-fw-b3-events.log ---
+Prometheus metrics on http://127.0.0.1:8479/metrics
+--- tail /tmp/b3-fw-b3-events-strict.log ---
+Prometheus metrics on http://127.0.0.1:8479/metrics
+--- B3 results ---
+PASS: SEC-4 cleartext http sink with bearer token refused at startup [rc=1 out=Traceback (most recent call last):
+  File "/home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/main.py", line 163, in <mod]
+PASS: victim UDP baseline flowing through fw [baseline={'victim_udp': 4, 'tcp_echo': 5, 'flood_accepts': 0}]
+PASS: bad_ipv4_hdr_csum: victim-flow survival (udp 4->11) [server={'victim_udp': 11, 'tcp_echo': 12, 'flood_accepts': 0}]
+PASS: bad_udp_csum: victim-flow survival (udp 11->19) [server={'victim_udp': 19, 'tcp_echo': 20, 'flood_accepts': 0}]
+PASS: bad_tcp_csum: victim-flow survival (udp 19->28) [server={'victim_udp': 28, 'tcp_echo': 29, 'flood_accepts': 0}]
+PASS: bad_icmp_csum: victim-flow survival (udp 28->36) [server={'victim_udp': 36, 'tcp_echo': 36, 'flood_accepts': 0}]
+PASS: bad_tcp6_csum: victim-flow survival (udp 36->44) [server={'victim_udp': 44, 'tcp_echo': 45, 'flood_accepts': 0}]
+PASS: bad_icmp6_csum: victim-flow survival (udp 44->52) [server={'victim_udp': 52, 'tcp_echo': 53, 'flood_accepts': 0}]
+PASS: ipv4_lsrr: victim-flow survival (udp 52->60) [server={'victim_udp': 60, 'tcp_echo': 61, 'flood_accepts': 0}]
+PASS: ipv4_rr: victim-flow survival (udp 60->67) [server={'victim_udp': 67, 'tcp_echo': 68, 'flood_accepts': 0}]
+PASS: SEC-3 metrics no token -> 401 (empty body) [{"status": 401, "body_len": 0, "has_spi": false}]
+PASS: SEC-3 metrics wrong token -> 401 (empty body) [{"status": 401, "body_len": 0, "has_spi": false}]
+PASS: SEC-3 metrics right token -> 200 with spi_ body [{"status": 200, "body_len": 1658, "has_spi": true}]
+PASS: victim TCP handshake captured for SEC-2
+PASS: SEC-2 forged RST (rfc5961 pass-through): victim-flow survival (udp 67->77) [server={'victim_udp': 77, 'tcp_echo': 78, 'flood_accepts': 0}]
+PASS: SEC-2 seq_out_of_window forged data: victim-flow survival (udp 77->85) [server={'victim_udp': 85, 'tcp_echo': 86, 'flood_accepts': 0}]
+PASS: flood UDP capped (1000pps x 10s, observed 11s <= 60s): victim kept flowing [85->119]
+PASS: fw alive during UDP flood [rc=None]
+PASS: flood SYN capped (1000pps x 10s, observed 11s <= 60s): victim TCP+UDP survived [udp 119->155]
+PASS: fw alive during SYN flood [rc=None]
+PASS: event-log bad_ipv4_hdr_csum: BAD_CHECKSUM recorded [n=9]
+PASS: event-log bad_udp_csum: BAD_CHECKSUM recorded [n=9]
+PASS: event-log bad_tcp_csum: BAD_CHECKSUM recorded [n=9]
+PASS: event-log bad_icmp_csum: BAD_CHECKSUM recorded [n=9]
+PASS: event-log bad_tcp6_csum: BAD_CHECKSUM recorded [n=9]
+PASS: event-log bad_icmp6_csum: BAD_CHECKSUM recorded [n=9]
+PASS: event-log ipv4_lsrr: IPV4_SOURCE_ROUTE recorded [n=4]
+PASS: event-log ipv4_rr: IPV4_SOURCE_ROUTE recorded [n=4]
+PASS: event-log seq_out_of_window: SEQ_OUT_OF_WINDOW recorded [n=6]
+PASS: victim TCP completed handshakes (rfc5961 no-state-change) [{"tcp_ok": 157, "tcp_fail": 0, "handshake": "connected"}]
+PASS: event-log syn_flood: HALF_OPEN_LIMIT recorded [n=723]
+PASS: no INTERNAL_ERROR events during the whole run [n=0]
+PASS: strict phase: safety wrapper applied [Rules applied. Auto-rollback in 300s restores iptables unless you run: /home/runner/work/Stateful-Packet-Inspection-Firewall/Stateful-Packet-Inspection-Firewall/scripts/setup_iptables.sh --confirm]
+PASS: strict phase: victim TCP handshake captured (usable seq info) [{"handshake": "connected", "client_sport": 44096, "client_snd_seq": 3262302107, "server_isn": 3262302106}]
+FAIL: strict phase: forged non-exact RST -> RST_NOT_EXACT recorded [n=0 fw2_alive_at_run=True ev2_lines=3 ev2_reasons={'SEQ_OUT_OF_WINDOW': 3}]
+PASS: engine-level ipv6_rh0: DROP/IPV6_RH0 (kernel-invisible to queue) [DROP/IPV6_RH0]
+PASS: engine-level ipv6_rh_type1: DROP/IPV6_ROUTING_HEADER (kernel-invisible to queue) [DROP/IPV6_ROUTING_HEADER]
+PASS: engine-level ipv6_rh_type3: DROP/IPV6_ROUTING_HEADER (kernel-invisible to queue) [DROP/IPV6_ROUTING_HEADER]
+PASS: engine-level ipv6_hbh_not_first: DROP/IPV6_EXT_ORDER (kernel-invisible to queue) [DROP/IPV6_EXT_ORDER]
+PASS: engine-level ipv6_chain_too_long: DROP/IPV6_EXT_CHAIN_TOO_LONG (kernel-invisible to queue) [DROP/IPV6_EXT_CHAIN_TOO_LONG]
+B3: FAIL (39 passed, 1 failed)

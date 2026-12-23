@@ -44,6 +44,13 @@ done
 # the fw fabric forwards from the first packet.
 ip netns exec "$NS_FW" sysctl -qw net.ipv4.ip_forward=1
 ip netns exec "$NS_FW" sysctl -qw net.ipv6.conf.all.forwarding=1
+# Source-routing OPTIONS must reach the NFQUEUE: ip_rcv_options() drops
+# LSRR/RR when accept_source_route=0, so the fw gates would never see them
+# (B2/B3 observed n=0 events until this was set).
+for ns in "$NS_CLIENT" "$NS_FW" "$NS_SERVER" "$NS_ATTACKER"; do
+  ip netns exec "$ns" sysctl -qw net.ipv4.conf.all.accept_source_route=1
+  ip netns exec "$ns" sysctl -qw net.ipv4.conf.default.accept_source_route=1
+done
 for ns in "${NS_ALL[@]}"; do
   ip netns exec "$ns" sysctl -qw net.ipv6.conf.all.accept_dad=0
   ip netns exec "$ns" sysctl -qw net.ipv6.conf.default.accept_dad=0
@@ -64,6 +71,7 @@ for ifn in fw-c fw-s fw-a; do ip link set "$ifn" netns "$NS_FW"; done
 # no address is ever tentative when setup returns.
 while read -r ns ifn; do
   ip netns exec "$ns" sysctl -qw "net.ipv6.conf.${ifn}.accept_dad=0" 2>/dev/null || true
+  ip netns exec "$ns" sysctl -qw "net.ipv4.conf.${ifn}.accept_source_route=1" 2>/dev/null || true
   ip netns exec "$ns" sysctl -qw "net.ipv6.conf.${ifn}.router_solicitations=0" 2>/dev/null || true
 done <<'IFACES'
 spi-client c-eth

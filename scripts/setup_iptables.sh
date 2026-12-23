@@ -21,7 +21,7 @@ DRYRUN="${DRYRUN:-0}"
 
 usage() {
   cat >&2 <<'U'
-Usage: setup_iptables.sh [--apply] [--rollback-after SECONDS] [--queue-bypass] [--confirm]
+Usage: setup_iptables.sh [--apply] [--rollback-after SECONDS] [--queue-bypass] [--connmark] [--confirm]
        setup_iptables.sh {setup|teardown|confirm} [queue-number]
   setup                install NFQUEUE rules (no timer)
   teardown             remove the rules and cancel any pending rollback
@@ -30,6 +30,12 @@ Usage: setup_iptables.sh [--apply] [--rollback-after SECONDS] [--queue-bypass] [
   --confirm            keep the applied rules: cancel the pending auto-rollback
   --queue-bypass       pass --queue-bypass to NFQUEUE (kernel ACCEPTs when the
                        firewall process is gone; without it packets are DROPPED)
+  --connmark           B5 prototype: install a connmark-bypass rule BEFORE the
+                       queue (ct mark 0x53500001 -> ACCEPT). The lab mini-fw
+                       stamps ACCEPTed packets via the NFQUEUE verdict mark
+                       (NetfilterQueue.set_mark); the nft post-hook written by
+                       lab/b5_deployment_bench.py copies meta mark -> ct mark,
+                       so only the FIRST packet of a validated flow queues.
 Env: QUEUE (default 0), QUEUE_BYPASS=1, ROLLBACK_PID_FILE, DRYRUN=1
 U
   exit 2
@@ -40,6 +46,7 @@ while [[ $# -gt 0 ]]; do
     --apply) ACTION="apply"; shift ;;
     --rollback-after) ROLLBACK_AFTER="${2:?--rollback-after needs a number}"; shift 2 ;;
     --queue-bypass) QUEUE_BYPASS=1; shift ;;
+    --connmark) CONNMARK=1; shift ;;
     --confirm) ACTION="confirm"; shift ;;
     setup|teardown|confirm) ACTION="$1"; shift ;;
     -h|--help|help) usage ;;
@@ -52,6 +59,8 @@ done
 
 BYPASS_FLAG=""
 [[ "$QUEUE_BYPASS" == "1" ]] && BYPASS_FLAG=" --queue-bypass"
+CONNMARK="${CONNMARK:-0}"
+CONNMARK_VALUE="0x53500001"   # SPI-validated flow marker (B5 prototype)
 
 install_rules() {
   if [[ "$DRYRUN" == "1" ]]; then
@@ -64,6 +73,11 @@ install_rules() {
   iptables -N "$CHAIN" 2>/dev/null || true
   iptables -C INPUT -j "$CHAIN" 2>/dev/null || iptables -I INPUT 1 -j "$CHAIN"
   iptables -C FORWARD -j "$CHAIN" 2>/dev/null || iptables -I FORWARD 1 -j "$CHAIN"
+  if [[ "$CONNMARK" == "1" ]]; then
+    local bypass_args=(-m connmark --mark "$CONNMARK_VALUE" -j ACCEPT)
+    iptables -C "$CHAIN" "${bypass_args[@]}" 2>/dev/null \
+      || iptables -A "$CHAIN" "${bypass_args[@]}"
+  fi
   local args=(-j NFQUEUE --queue-num "$QUEUE")
   [[ "$QUEUE_BYPASS" == "1" ]] && args+=(--queue-bypass)
   iptables -C "$CHAIN" "${args[@]}" 2>/dev/null || iptables -A "$CHAIN" "${args[@]}"

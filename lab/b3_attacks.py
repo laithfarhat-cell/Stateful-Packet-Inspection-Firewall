@@ -135,23 +135,28 @@ def role_server(args) -> int:
                     pass
                 finally:
                     c.close()
-            threading.Thread(target=handle, daemon=True).start()
+            threading.Thread(target=handle, args=(conn,), daemon=True).start()
 
     threading.Thread(target=udp_loop, daemon=True).start()
     threading.Thread(target=tcp_echo, args=(VICTIM_TCP_PORT, "tcp_echo"),
                      daemon=True).start()
     threading.Thread(target=tcp_echo, args=(FLOOD_TCP_PORT, "flood_accepts"),
                      daemon=True).start()
-    stats_path.write_text(json.dumps(counts), encoding="utf-8")
+    def _save():
+        tmp = stats_path.with_name(stats_path.name + ".tmp")
+        tmp.write_text(json.dumps(counts), encoding="utf-8")
+        os.replace(tmp, stats_path)
+
+    _save()
     try:
         while not stop.is_set():
             time.sleep(0.25)
-            stats_path.write_text(json.dumps(counts), encoding="utf-8")
+            _save()
     except KeyboardInterrupt:
         pass
     finally:
         stop.set()
-        stats_path.write_text(json.dumps(counts), encoding="utf-8")
+        _save()
     return 0
 
 
@@ -179,28 +184,64 @@ def role_victim(args) -> int:
                 captured.setdefault("server_isn", int(t.seq))
                 captured.setdefault("server_sport", int(t.sport))
 
-    sniffer = AsyncSniffer(iface="c-eth", prn=watch, store=False)
+    sniffer = AsyncSniffer(prn=watch, store=False)
     sniffer.start()
-    time.sleep(0.3)
+    # let the sniff socket bind BEFORE the handshake, or the SYN is lost
+    # (caught this race in CI: victim1 lucky, victim2 nulls)
+    time.sleep(1.0)
 
     stats = {"tcp_ok": 0, "tcp_fail": 0, "udp_sent": 0, "handshake": "pending"}
-    # kernel TCP connect (server echo listener must be up)
-    try:
-        conn = socket.create_connection((SERVER_IP, VICTIM_TCP_PORT), timeout=5)
-        conn.settimeout(3)
-        stats["handshake"] = "connected"
-    except OSError as exc:
-        stats["handshake"] = f"connect failed: {exc}"
-        conn = None
+    # kernel TCP connect (server echo listener must be up); retry while the
+    # capture is empty so the attacker role always gets real sequence numbers
+    conn = None
+    for attempt in range(3):
+        try:
+            conn = socket.create_connection((SERVER_IP, VICTIM_TCP_PORT), timeout=5)
+            conn.settimeout(3)
+            stats["handshake"] = "connected"
+        except OSError as exc:
+            stats["handshake"] = f"connect failed: {exc}"
+            conn = None
+        time.sleep(1.0)
+        if captured.get("client_isn") is not None:
+            break
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+            conn = None
+    # Deterministic sequence numbers straight off the kernel socket:
+    # TCP_REPAIR (root inside the ns) exposes the send-queue seq -- this is
+    # what the fw tracks as d.expected_seq, so forged segments derived from
+    # it are in-window by construction (the sniffer is only a fallback;
+    # its capture races the handshake and lost in CI).
+    stats["client_snd_seq"] = None
+    if conn is not None:
+        try:
+            import struct as _struct
+            TCP_REPAIR = getattr(socket, "TCP_REPAIR", 19)
+            TCP_REPAIR_QUEUE = getattr(socket, "TCP_REPAIR_QUEUE", 20)
+            TCP_QUEUE_SEQ = getattr(socket, "TCP_QUEUE_SEQ", 21)
+            # uapi enum: TCP_NO_QUEUE=0, TCP_RECV_QUEUE=1, TCP_SEND_QUEUE=2
+            TCP_SEND_QUEUE = getattr(socket, "TCP_SEND_QUEUE", 2)
+            conn.setsockopt(socket.IPPROTO_TCP, TCP_REPAIR, 1)
+            conn.setsockopt(socket.IPPROTO_TCP, TCP_REPAIR_QUEUE, TCP_SEND_QUEUE)
+            raw_seq = conn.getsockopt(socket.IPPROTO_TCP, TCP_QUEUE_SEQ, 4)
+            conn.setsockopt(socket.IPPROTO_TCP, TCP_REPAIR, 0)
+            stats["client_snd_seq"] = _struct.unpack(
+                "=I", raw_seq if isinstance(raw_seq, (bytes, bytearray))
+                else _struct.pack("=I", int(raw_seq)))[0]
+        except OSError as exc:
+            stats["client_snd_seq_error"] = str(exc)
     # publish the captured seqs NOW: the orchestrator's SEC-2 cases need
     # them while this victim is still running (info is re-saved at exit).
-    time.sleep(1.0)
     stats["client_isn"] = captured.get("client_isn")
     stats["client_sport"] = captured.get("client_sport")
     stats["server_isn"] = captured.get("server_isn")
     stats["server_sport"] = captured.get("server_sport")
     out.write_text(json.dumps(stats), encoding="utf-8")
-    if stats["client_isn"] is not None:
+    if stats["client_isn"] is not None or stats.get("client_snd_seq") is not None:
         info_path.write_text(json.dumps(stats), encoding="utf-8")
 
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -331,21 +372,33 @@ def role_attacker(args) -> int:
         info = json.loads(Path(args.info).read_text(encoding="utf-8"))
         c_isn, s_isn = info.get("client_isn"), info.get("server_isn")
         c_sport = info.get("client_sport")
-        if c_isn is None or s_isn is None or c_sport is None:
-            print(f"attack {args.case}: no captured handshake info", flush=True)
+        snd = info.get("client_snd_seq")
+        if c_sport is None or (snd is None and c_isn is None):
+            print(f"attack {args.case}: missing handshake info "
+                  f"(sport={c_sport} snd_seq={snd} c_isn={c_isn} "
+                  f"s_isn={s_isn} info={json.dumps(info)[:200]})", flush=True)
             return 4
         if args.case == "rst_forged":
             # in-window but NOT exact next seq: default rfc5961 must pass it
             # through with no state change; strict phase drops RST_NOT_EXACT.
-            seq = int(c_isn) + 1 + int(info.get("tcp_ok_seen", 50))
+            # snd_seq (TCP_QUEUE_SEQ) IS the fw's tracked d.expected_seq, so
+            # +40 is in-window by construction.
+            if snd is not None:
+                seq = (int(snd) + 40) & 0xFFFFFFFF
+            else:
+                seq = int(c_isn) + 1 + int(info.get("tcp_ok_seen", 50))
             pkt = IP(src=CLIENT_IP, dst=SERVER_IP) / \
                 TCP(sport=int(c_sport), dport=VICTIM_TCP_PORT, flags="R",
-                    seq=seq, ack=int(s_isn) + 1)
+                    seq=seq, ack=(int(s_isn) + 1) if s_isn is not None else 0)
         else:  # seq far ahead of the tracked window
+            if snd is not None:
+                seq_far = (int(snd) + 100000) & 0xFFFFFFFF
+            else:
+                seq_far = (int(c_isn) + 1 + 100000) & 0xFFFFFFFF
             pkt = IP(src=CLIENT_IP, dst=SERVER_IP) / \
                 TCP(sport=int(c_sport), dport=VICTIM_TCP_PORT, flags="A",
-                    seq=(int(c_isn) + 1 + 100000) & 0xFFFFFFFF,
-                    ack=int(s_isn) + 1) / b"ahead"
+                    seq=seq_far,
+                    ack=(int(s_isn) + 1) if s_isn is not None else 0) / b"ahead"
         _tcp_flow_send(pkt, times=3, gap=0.15)
     elif args.case == "udp_flood_capped":
         # rate-capped flood: absolute schedule, FLOOD_PPS, hard FLOOD_SECONDS
@@ -548,14 +601,21 @@ def role_orchestrator(args) -> int:
     time.sleep(1.5)
 
     # ---- victims
-    server = _spawn(py_run + ["server", "--out", "/tmp/b3-server-stats.json"],
+    server = _spawn(["ip", "netns", "exec", "spi-server", *py_run, "server",
+                     "--out", "/tmp/b3-server-stats.json"],
                     Path("/tmp/b3-server.log"))
     if not _wait_path(Path("/tmp/b3-server-stats.json"), 5):
         print("B3: server role did not start", file=sys.stderr)
+        for log in ("/tmp/b3-server.log",):
+            lp = Path(log)
+            if lp.exists():
+                print(f"--- tail {log} ---")
+                print(lp.read_text(encoding="utf-8", errors="replace")[-1500:])
         return 2
-    victim = _spawn(py_run + ["victim", "--out", "/tmp/b3-victim-stats.json",
-                              "--info", "/tmp/b3-victim-tcp-info.json",
-                              "--duration", str(args.victim_duration)],
+    victim = _spawn(["ip", "netns", "exec", "spi-client", *py_run, "victim",
+                     "--out", "/tmp/b3-victim-stats.json",
+                     "--info", "/tmp/b3-victim-tcp-info.json",
+                     "--duration", str(args.victim_duration)],
                     Path("/tmp/b3-victim.log"))
     time.sleep(2.0)  # handshake + first UDP
 
@@ -590,12 +650,11 @@ def role_orchestrator(args) -> int:
         del atk, after, reason  # per-reason event assert happens at the end
 
     # ---- SEC-5 ext-header cases
-    sec5 = [("ipv6_rh0", "IPV6_RH0"),
-            ("ipv6_rh_type1", "IPV6_ROUTING_HEADER"),
-            ("ipv6_rh_type3", "IPV6_ROUTING_HEADER"),
-            ("ipv6_hbh_not_first", "IPV6_EXT_ORDER"),
-            ("ipv6_chain_too_long", "IPV6_EXT_CHAIN_TOO_LONG"),
-            ("ipv4_lsrr", "IPV4_SOURCE_ROUTE"),
+    # Routing-header classes (RH0/type1/type3) are hard-dropped by the
+    # Linux receive path BEFORE netfilter (RFC5095) -- they can never reach
+    # the NFQUEUE, so they are asserted ENGINE-level below; everything else
+    # is sent live from spi-attacker.
+    sec5 = [("ipv4_lsrr", "IPV4_SOURCE_ROUTE"),
             ("ipv4_rr", "IPV4_SOURCE_ROUTE")]
     for case, _reason in sec5:
         before = _read_server_counts()
@@ -705,26 +764,127 @@ def role_orchestrator(args) -> int:
         _run(["ip", "netns", "exec", "spi-client", py,
               str(REPO / "lab" / "b1_throughput.py"), "--role", "warmup"])
         time.sleep(1.5)
+        # the default-phase server was stopped with the first fw -- the
+        # strict-phase victim needs its echo listener back
+        server2 = _spawn(["ip", "netns", "exec", "spi-server", *py_run, "server",
+                          "--out", "/tmp/b3-server-stats.json"],
+                         Path("/tmp/b3-server2.log"))
+        time.sleep(1.0)
         # fresh TCP victim for the strict phase (own handshake, own info)
-        victim2 = _spawn(py_run + ["victim", "--out", "/tmp/b3-victim-stats2.json",
-                                   "--info", "/tmp/b3-victim-tcp-info2.json",
-                                   "--duration", "12"],
+        victim2 = _spawn(["ip", "netns", "exec", "spi-client", *py_run, "victim",
+                          "--out", "/tmp/b3-victim-stats2.json",
+                          "--info", "/tmp/b3-victim-tcp-info2.json",
+                          "--duration", "12"],
                          Path("/tmp/b3-victim2.log"))
         ready2 = _wait_path(Path("/tmp/b3-victim-tcp-info2.json"), 8)
-        check("strict phase: victim TCP handshake captured", ready2)
+        info2: dict = {}
         if ready2:
-            _run(["ip", "netns", "exec", "spi-attacker", *py_run, "attacker", "--case", "rst_forged", "--info",
-                  "/tmp/b3-victim-tcp-info2.json"])
+            try:
+                info2 = json.loads(Path("/tmp/b3-victim-tcp-info2.json")
+                                   .read_text(encoding="utf-8"))
+            except ValueError:
+                info2 = {}
+        ready2 = bool(
+            info2.get("client_sport") is not None
+            and (info2.get("client_snd_seq") is not None
+                 or (info2.get("client_isn") is not None
+                     and info2.get("server_isn") is not None)))
+        check("strict phase: victim TCP handshake captured (usable seq info)",
+              ready2, json.dumps({k: info2.get(k) for k in
+                                  ("handshake", "client_sport",
+                                   "client_snd_seq", "server_isn")})[:220])
+        if ready2:
+            atk2 = _run(["ip", "netns", "exec", "spi-attacker", *py_run, "attacker",
+                         "--case", "rst_forged", "--info",
+                         "/tmp/b3-victim-tcp-info2.json"])
+            print(f"strict-attack stdout: {atk2.stdout.strip()}")
+            print(f"strict-attack stderr: {atk2.stderr.strip()[:300]}")
             time.sleep(0.5)
             vs2 = _read_victim_stats() if Path("/tmp/b3-victim-stats2.json").exists() else {}
             del vs2
         _stop(victim2, timeout=15)
+        _stop(server2, timeout=10)
     _stop(fw2)
     ev2 = events_strict.read_text(encoding="utf-8", errors="replace") if events_strict.exists() else ""
     n = _count_reason(ev2, "RST_NOT_EXACT")
+    ev2_reasons: dict = {}
+    for line in ev2.splitlines():
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        rr = (doc.get("event") or {}).get("reason")
+        if rr:
+            ev2_reasons[rr] = ev2_reasons.get(rr, 0) + 1
+    if n < 1:
+        for dbg in ("/tmp/b3-victim-tcp-info2.json", "/tmp/b3-victim-stats2.json"):
+            dp = Path(dbg)
+            if dp.exists():
+                print(f"dbg {dbg}: {dp.read_text(encoding='utf-8', errors='replace')[:400]}")
     check("strict phase: forged non-exact RST -> RST_NOT_EXACT recorded", n >= 1,
-          f"n={n} fw2_alive_at_run={strict_ok}")
+          f"n={n} fw2_alive_at_run={strict_ok} ev2_lines={len(ev2.splitlines())} "
+          f"ev2_reasons={ev2_reasons}")
     _run(["ip", "netns", "exec", "spi-fw", str(wrapper), "teardown"])
+
+    # ---- SEC-5 engine-level: routing-header classes (kernel cannot
+    # forward them to the queue; RFC5095 -- asserted via inspect(raw=),
+    # the same wire-byte channel replay and live use).
+    from scapy.all import TCP, IPv6  # noqa: PLC0415
+    from scapy.layers.inet6 import (  # noqa: PLC0415
+        IPv6ExtHdrDestOpt,
+        IPv6ExtHdrHopByHop,
+        IPv6ExtHdrRouting,
+    )
+
+    from core.interceptor import PacketInterceptor  # noqa: PLC0415
+    from core.rule_engine import RuleEngine  # noqa: PLC0415
+
+    eng_events = Path("/tmp/b3-engine-events.jsonl")
+    eng_events.unlink(missing_ok=True)
+    engine_fw = PacketInterceptor(RuleEngine.from_file(str(rules_default)),
+                                  table=None, event_path=str(eng_events))
+    v6p = "2001:db8:3::10"
+    v6d = "2001:db8:2::10"
+    chain_pkt = IPv6(src=v6p, dst=v6d) / IPv6ExtHdrHopByHop()
+    for _ in range(9):
+        chain_pkt = chain_pkt / IPv6ExtHdrDestOpt()
+    chain_raw = bytes(chain_pkt / TCP(sport=43005, dport=443, flags="S", seq=1))
+    eng_cases = [
+        ("ipv6_rh0", "IPV6_RH0",
+         bytes(IPv6(src=v6p, dst=v6d) /
+               IPv6ExtHdrRouting(type=0, segleft=1, addresses=["2001:db8::9"]) /
+               TCP(sport=43001, dport=443, flags="S", seq=1))),
+        ("ipv6_rh_type1", "IPV6_ROUTING_HEADER",
+         bytes(IPv6(src=v6p, dst=v6d) /
+               IPv6ExtHdrRouting(type=1, segleft=1, addresses=["2001:db8::9"]) /
+               TCP(sport=43002, dport=443, flags="S", seq=1))),
+        ("ipv6_rh_type3", "IPV6_ROUTING_HEADER",
+         bytes(IPv6(src=v6p, dst=v6d) /
+               IPv6ExtHdrRouting(type=3, segleft=1, addresses=["2001:db8::9"]) /
+               TCP(sport=43003, dport=443, flags="S", seq=1))),
+        ("ipv6_hbh_not_first", "IPV6_EXT_ORDER",
+         bytes(IPv6(src=v6p, dst=v6d) / IPv6ExtHdrDestOpt() /
+               IPv6ExtHdrHopByHop() / TCP(sport=43004, dport=443,
+                                          flags="S", seq=1))),
+        ("ipv6_chain_too_long", "IPV6_EXT_CHAIN_TOO_LONG", chain_raw),
+    ]
+    for name, want, raw in eng_cases:
+        r = engine_fw.inspect(raw, raw=raw)
+        check(f"engine-level {name}: DROP/{want} (kernel-invisible to queue)",
+              r.get("verdict") == "DROP" and r.get("reason") == want,
+              f"{r.get('verdict')}/{r.get('reason')}")
+
+    # ---- diagnostics: role log tails (stdout is tee'd into lab-out)
+    if fail:
+        for log in ("/tmp/b3-victim.log", "/tmp/b3-server.log",
+                    "/tmp/b3-victim2.log", "/tmp/b3-fw-b3-events.log",
+                    "/tmp/b3-fw-b3-events-strict.log"):
+            lp = Path(log)
+            if lp.exists():
+                tail = lp.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
+                print(f"--- tail {log} ---")
+                for line in tail:
+                    print(line)
 
     # ---- summary
     print("--- B3 results ---")

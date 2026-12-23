@@ -1,5 +1,13 @@
 name: CI
 
+# Same-repo PR-branch pushes fire BOTH the push and pull_request events and
+# used to start two identical runs whose results push-backs raced each other
+# (the loser failed with a non-fast-forward push). head_ref is the branch for
+# PR events and empty for push events, so both collapse onto the same group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
   pull_request:
@@ -223,6 +231,11 @@ jobs:
             echo "-- ping4 attacker->server --"
             sudo ip netns exec spi-attacker ping -c 2 -W 2 203.0.113.10
           } 2>&1 | tee lab-out/02-connectivity.txt
+      - name: B4 NIC offload state (ethtool -k on all lab veths)
+        shell: bash
+        run: |
+          sudo "$(command -v python)" lab/b4_offload_check.py \
+            2>&1 | tee lab-out/08-b4-offload.txt
       - name: B2 observability (event log + metrics + sink channels)
         shell: bash
         run: |
@@ -246,6 +259,21 @@ jobs:
           sudo "$(command -v python)" lab/b1_throughput.py \
             --legs fw --duration 10 --rate 10000 --saturation \
             2>&1 | tee -a lab-out/05-b1-throughput.txt
+      - name: B6 soak (30 min sustained inline traffic + periodic attacks)
+        shell: bash
+        run: |
+          sudo "$(command -v python)" lab/b6_soak.py \
+            2>&1 | tee lab-out/10-b6-soak.txt
+      - name: B7 fail-mode and recovery (fw death, restart, rollback, bypass)
+        shell: bash
+        run: |
+          sudo "$(command -v python)" lab/b7_failmode.py \
+            2>&1 | tee lab-out/11-b7-failmode.txt
+      - name: B5 deployment benchmark (inline vs nft-mirror vs connmark)
+        shell: bash
+        run: |
+          sudo "$(command -v python)" lab/b5_deployment_bench.py \
+            2>&1 | tee lab-out/09-b5-deployment.txt
       - name: Environment report
         shell: bash
         run: sudo bash lab/env_report.sh 2>&1 | tee lab-out/03-env-report.txt
@@ -268,7 +296,7 @@ jobs:
           done
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git pull --rebase origin "$GITHUB_REF_NAME" || true
+          git pull --rebase --autostash origin "$GITHUB_REF_NAME" || true
           git add lab/results
           if git diff --cached --quiet; then
             echo "no new lab results to commit"

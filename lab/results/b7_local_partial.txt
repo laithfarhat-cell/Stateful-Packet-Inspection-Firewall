@@ -1,0 +1,4 @@
+### B7 local evidence 2026-12-23T07:21:04Z
+-- orchestrator with topology up (expect NOT-RUNNABLE exit3):
+B7: NOT RUNNABLE here -- NetfilterQueue not installed (venue: CI live-lab; see lab/README.md)
+exit:3

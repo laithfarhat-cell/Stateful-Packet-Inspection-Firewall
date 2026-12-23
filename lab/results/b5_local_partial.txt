@@ -1,0 +1,13 @@
+### B5 local evidence 2026-12-22T13:35:09Z
+-- orchestrator with topology up (expect NOT-RUNNABLE exit3):
+B5: NOT RUNNABLE here -- NetfilterQueue not installed (venue: CI live-lab; see lab/README.md)
+exit:3
+-- mini-fw venue gate:
+b5 mini-fw: NetfilterQueue not installed (venue: CI live-lab)
+exit:3
+-- wrapper --connmark DRYRUN:
+DRYRUN: iptables -N SPI_FIREWALL_TEST
+DRYRUN: iptables -I INPUT 1 -j SPI_FIREWALL_TEST
+DRYRUN: iptables -I FORWARD 1 -j SPI_FIREWALL_TEST
+DRYRUN: iptables -A SPI_FIREWALL_TEST -j NFQUEUE --queue-num 0
+Rules applied. Auto-rollback in 300s restores iptables unless you run: scripts/setup_iptables.sh --confirm

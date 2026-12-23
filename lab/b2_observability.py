@@ -43,7 +43,8 @@ SINK_PORT = 8477
 METRICS_PORT = 8478
 TARGET_V4 = "203.0.113.10"
 TARGET_V6 = "2001:db8:2::10"
-REASONS = ("BAD_CHECKSUM", "IPV4_SOURCE_ROUTE", "IPV6_RH0")
+VICTIM_PORT = 9999  # lab victim listener (b1/b3 share it)
+REASONS = ("BAD_CHECKSUM", "IPV4_SOURCE_ROUTE", "INVALID_FLAGS")
 
 
 def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -168,9 +169,8 @@ def counter_value(text: str, name: str, **labels) -> float:
 
 # -------------------------------------------------------------------- attack
 def role_attack(args) -> int:
-    from scapy.all import IP, UDP, IPv6, send  # noqa: PLC0415
-    from scapy.layers.inet import IPOption_LSRR  # noqa: PLC0415
-    from scapy.layers.inet6 import IPv6ExtHdrRouting  # noqa: PLC0415
+    from scapy.all import IP, UDP, send  # noqa: PLC0415
+    from scapy.layers.inet import TCP, IPOption_LSRR  # noqa: PLC0415
 
     # 3 crafted packets per reason: rate-capped by count (no flood), all
     # sources from documentation ranges (lab-safety rule).
@@ -180,12 +180,14 @@ def role_attack(args) -> int:
     lsrr = IP(src="198.51.100.10", dst=TARGET_V4,
               options=[IPOption_LSRR(pointer=4, routers=["198.51.100.99"])]) / \
         UDP(sport=41001, dport=9999) / b"b2-lsrr"
-    rh0 = IPv6(src="2001:db8:3::10", dst=TARGET_V6) / \
-        IPv6ExtHdrRouting(type=0, segleft=1, addresses=["2001:db8::9"]) / \
-        UDP(sport=41002, dport=9999) / b"b2-rh0"
+    # NOTE: IPv6 routing-header classes (RH0/type1/type3) AND non-first
+    # hop-by-hop are hard-dropped by the Linux receive path BEFORE
+    # netfilter (RFC5095 / kernel HBH-first rule), so they cannot reach
+    # the queue live -- b3 proves them engine-level via inspect(raw=).
+    # INVALID_FLAGS (NULL TCP flags) is forwarded by the kernel untouched.
+    null_tcp = IP(src="198.51.100.10", dst=TARGET_V4) / \
+        TCP(sport=41004, dport=VICTIM_PORT, flags=0) / b"b2-null"
 
-    from scapy.layers.inet import IP as _IP  # noqa: PLC0415
-    from scapy.layers.inet6 import IPv6 as _IPv6  # noqa: PLC0415
 
     def _send3(label: str, make):
         for _ in range(3):
@@ -193,9 +195,9 @@ def role_attack(args) -> int:
             time.sleep(0.05)
         print(f"attack: {label} x3 sent", flush=True)
 
-    _send3("BAD_CHECKSUM", lambda: _IP(bytes(raw_bad)))
-    _send3("IPV4_SOURCE_ROUTE", lambda: _IP(bytes(lsrr)))
-    _send3("IPV6_RH0", lambda: _IPv6(bytes(rh0)))
+    _send3("BAD_CHECKSUM", lambda: IP(bytes(raw_bad)))
+    _send3("IPV4_SOURCE_ROUTE", lambda: IP(bytes(lsrr)))
+    _send3("INVALID_FLAGS", lambda: IP(bytes(null_tcp)))
     # benign control packet afterwards (valid checksum, no options)
     benign = IP(src="198.51.100.10", dst=TARGET_V4) / \
         UDP(sport=41003, dport=9999) / b"b2-benign"
